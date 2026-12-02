@@ -93,7 +93,11 @@ export async function detectPitchBasicPitch(
   await ensureTfLoaded();
 
   if (!cachedModel) {
-    cachedModel = new BasicPitch(MODEL_URL);
+    const loading = new BasicPitch(MODEL_URL);
+    cachedModel = loading;
+    void loading.model.catch(() => {
+      if (cachedModel === loading) cachedModel = null;
+    });
     // Yield to the event loop between frames to keep the UI responsive.
     const orig = cachedModel.evaluateSingleFrame.bind(cachedModel);
     (cachedModel as any).evaluateSingleFrame = async function (...args: any[]) {
@@ -103,13 +107,15 @@ export async function detectPitchBasicPitch(
     };
   }
 
+  const model = cachedModel;
+  await model.model;
   // basic-pitch requires 22050 Hz mono; resample if needed
   const mono = await resampleToMono(audioBuffer);
 
   const numSegments = Math.ceil(mono.length / SEGMENT_SAMPLES);
-  const model = cachedModel;
 
-  const segmentPromises = Array.from({ length: numSegments }, async (_, seg) => {
+  const notes: DetectedNote[] = [];
+  for (let seg = 0; seg < numSegments; seg++) {
     const start = seg * SEGMENT_SAMPLES;
     const chunk = mono.slice(start, start + SEGMENT_SAMPLES);
     const timeOffsetSec = start / TARGET_SR;
@@ -118,7 +124,7 @@ export async function detectPitchBasicPitch(
     const onsets: number[][] = [];
     const contours: number[][] = [];
 
-    await model!.evaluateModel(
+    await model.evaluateModel(
       chunk,
       (f: number[][], o: number[][], c: number[][]) => {
         frames.push(...f);
@@ -126,7 +132,7 @@ export async function detectPitchBasicPitch(
         contours.push(...c);
       },
       (percent: number) => {
-        onProgress?.((seg + percent / 100) / numSegments * 100);
+        onProgress?.((seg + percent) / numSegments * 100);
       },
     );
 
@@ -135,7 +141,7 @@ export async function detectPitchBasicPitch(
       outputToNotesPoly(frames, onsets, onsetThreshold, frameThreshold, minNoteLength),
     );
 
-    return noteFramesToTime(notesPoly).map((n) => ({
+    for (const n of noteFramesToTime(notesPoly)) notes.push({
       midi: n.pitchMidi,
       name: midiToNoteName(n.pitchMidi),
       startTime: n.startTimeSeconds + timeOffsetSec,
@@ -144,9 +150,7 @@ export async function detectPitchBasicPitch(
       dotted: false,
       frequency: midiToFrequency(n.pitchMidi),
       amplitude: n.amplitude,
-    }));
-  });
-
-  const segmentResults = await Promise.all(segmentPromises);
-  return segmentResults.flat();
+    });
+  }
+  return notes;
 }

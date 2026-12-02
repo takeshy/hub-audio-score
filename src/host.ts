@@ -39,6 +39,10 @@ export function decodeWorkspaceContent(content: string): ArrayBuffer {
 
 export async function readPluginBinary(api: { drive: { readFile?(path: string): Promise<string> } }, path: string): Promise<ArrayBuffer> {
   if (!__KIOKUFLOW_DESKTOP__) {
+    if (path.startsWith("new:") && api.drive.readFile) {
+      const content = await api.drive.readFile(path);
+      return decodeWorkspaceContent(content.startsWith("data:") ? content : `data:;base64,${content}`);
+    }
     const response = await fetch(`/api/drive/files?action=raw&fileId=${encodeURIComponent(path)}`);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     return response.arrayBuffer();

@@ -7,6 +7,7 @@
  * frames_per_second=100, classes_num=88, begin_note=21 (MIDI A0)
  */
 
+import { workerRequest } from "./workerRequest";
 import { DetectedNote } from "../types";
 import { midiToNoteName, midiToFrequency } from "./musicTheory";
 import { getTemporary, saveTemporary } from "../storage/idb";
@@ -143,27 +144,6 @@ type WorkerMsg =
       numClasses: number;
     }
   | { msg: "ERROR"; error: string };
-
-function workerSend(
-  worker: Worker,
-  data: object,
-  transfer: Transferable[],
-  waitFor: string,
-): Promise<WorkerMsg> {
-  return new Promise((resolve, reject) => {
-    const listener = (e: MessageEvent<WorkerMsg>) => {
-      if (e.data.msg === waitFor) {
-        worker.removeEventListener("message", listener);
-        resolve(e.data);
-      } else if (e.data.msg === "ERROR") {
-        worker.removeEventListener("message", listener);
-        reject(new Error((e.data as { msg: "ERROR"; error: string }).error));
-      }
-    };
-    worker.addEventListener("message", listener);
-    worker.postMessage(data, transfer);
-  });
-}
 
 /**
  * Resample and downmix an AudioBuffer to 16kHz mono Float32Array.
@@ -386,16 +366,12 @@ export async function detectPitchPianoTranscription(
   const blob = new Blob([WORKER_CODE], { type: "application/javascript" });
   const blobUrl = URL.createObjectURL(blob);
   const workers: Worker[] = [];
-  for (let i = 0; i < numWorkers; i++) {
-    workers.push(new Worker(blobUrl));
-  }
-  URL.revokeObjectURL(blobUrl);
-
   try {
+    for (let i = 0; i < numWorkers; i++) workers.push(new Worker(blobUrl));
     // --- 4. Init ORT + load model on all workers in parallel ---
     await Promise.all(
       workers.map((w) =>
-        workerSend(w, { msg: "INIT", cdnBase: ORT_CDN }, [], "INIT_DONE"),
+        workerRequest<WorkerMsg>(w, { msg: "INIT", cdnBase: ORT_CDN }, [], "INIT_DONE"),
       ),
     );
     onProgress?.(20);
@@ -403,7 +379,7 @@ export async function detectPitchPianoTranscription(
     // Load model sequentially to avoid N copies of 134MB in main thread
     for (const w of workers) {
       const copy = modelBuffer.slice(0);
-      await workerSend(
+      await workerRequest<WorkerMsg>(
         w,
         { msg: "LOAD_MODEL", modelBuffer: copy },
         [copy],
@@ -429,7 +405,7 @@ export async function detectPitchPianoTranscription(
           data.byteOffset + data.byteLength,
         );
 
-        const result = (await workerSend(
+        const result = (await workerRequest<WorkerMsg>(
           worker,
           { msg: "INFER", waveformBuffer: waveformBuf },
           [waveformBuf],
@@ -457,6 +433,7 @@ export async function detectPitchPianoTranscription(
     allNotes.sort((a, b) => a.startTime - b.startTime);
     return allNotes;
   } finally {
+    URL.revokeObjectURL(blobUrl);
     workers.forEach((w) => w.terminate());
   }
 }

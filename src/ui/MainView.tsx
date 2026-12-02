@@ -11,6 +11,8 @@ import { setState } from "../store";
 import { t } from "../i18n";
 import { decodeWorkspaceContent, readPluginBinary } from "../host";
 import type { ScoreData } from "../types";
+import { parseScoreJson } from "../core/scoreParser";
+import { measureSeconds } from "../core/musicTheory";
 import { playScore } from "../core/player";
 
 interface MainViewProps {
@@ -20,17 +22,24 @@ interface MainViewProps {
       readFile?(path: string): Promise<string>;
     };
   };
+  fileId?: string;
   filePath?: string;
   fileName?: string;
   fileContent?: string;
 }
 
-export function MainView({ api, language, filePath, fileName: activeFileName, fileContent }: MainViewProps) {
+export function MainView(props: MainViewProps) {
+  return <ScoreView key={JSON.stringify([props.filePath ?? props.fileId, props.fileName])} {...props} />;
+}
+
+function ScoreView({ api, language, fileId, filePath, fileName: activeFileName, fileContent }: MainViewProps) {
+  const sourceId = filePath ?? fileId;
   const i = t(language);
   const {
     score: sharedScore,
     chordAnnotations: sharedChordAnnotations,
     fileName: sharedFileName,
+    sidebarFileId,
     playbackHandle,
   } = useStore();
 
@@ -45,45 +54,31 @@ export function MainView({ api, language, filePath, fileName: activeFileName, fi
   const [canvasWidth, setCanvasWidth] = React.useState(800);
   const [highlightMeasure, setHighlightMeasure] = React.useState(0);
   const [loadError, setLoadError] = React.useState("");
-  const score = openedScore ?? sharedScore;
-  const chordAnnotations = openedScore
-    ? openedScore.chordAnnotations ?? []
-    : sharedChordAnnotations;
-  const fileName = openedScore ? openedFileName : sharedFileName;
+  const fileSelected = !!sourceId && /\.(audioscore|midi?)$/i.test(activeFileName || sourceId);
+  const useSidebar = !fileSelected || (!filePath && !!fileId && fileId === sidebarFileId);
+  const score = useSidebar ? sharedScore : openedScore;
+  const chordAnnotations = useSidebar ? sharedChordAnnotations : openedScore?.chordAnnotations;
+  const fileName = useSidebar ? sharedFileName : openedFileName;
 
   React.useEffect(() => () => {
-    ownedPlaybackRef.current?.stop();
-    ownedPlaybackRef.current = null;
-  }, []);
+    const handle = ownedPlaybackRef.current;
+    if (handle) {
+      handle.stop();
+      ownedPlaybackRef.current = null;
+      if (getState().playbackHandle === handle) setState({ playbackHandle: null });
+    }
+  }, [score]);
 
   // A Desktop main view is mounted independently from the sidebar. Load the
   // selected score here instead of relying on ScorePanel to populate the
   // module-level store as a side effect.
   React.useEffect(() => {
-    if (!filePath) {
-      setOpenedScore(null);
-      setOpenedFileName("");
-      return;
-    }
-    const name = (activeFileName || filePath.split(/[\\/]/).pop() || "").toLowerCase();
-    const isMidi = name.endsWith(".mid") || name.endsWith(".midi");
-    const isAudioScore = name.endsWith(".audioscore");
-    console.info("[Audio Score] main view file selected", {
-      filePath,
-      fileName: name,
-      isMidi,
-      isAudioScore,
-      hasFileContent: !!fileContent,
-      fileContentLength: fileContent?.length ?? 0,
-    });
-    if (!isMidi && !isAudioScore) {
-      setOpenedScore(null);
-      setOpenedFileName("");
-      return;
-    }
-
+    if (!sourceId || useSidebar) return;
+    const name = activeFileName || sourceId;
+    const isMidi = /\.midi?$/i.test(name);
     let cancelled = false;
     setLoadError("");
+    setOpenedScore(null);
     void (async () => {
       try {
         let parsed: ScoreData;
@@ -91,16 +86,15 @@ export function MainView({ api, language, filePath, fileName: activeFileName, fi
           const { parseMidi } = await import("../core/midiImport");
           const content = fileContent
             ? decodeWorkspaceContent(fileContent)
-            : await readPluginBinary(api, filePath);
+            : await readPluginBinary(api, sourceId);
           parsed = parseMidi(new Uint8Array(content));
         } else {
-          const content = fileContent || await api.drive.readFile?.(filePath);
+          const content = fileContent || await api.drive.readFile?.(sourceId);
           if (!content) throw new Error("Workspace file reading is unavailable.");
           const decoded = content.startsWith("data:")
             ? new TextDecoder().decode(decodeWorkspaceContent(content))
             : content;
-          parsed = JSON.parse(decoded) as ScoreData;
-          if (!parsed?.measures) throw new Error("Invalid Audio Score file.");
+          parsed = parseScoreJson(decoded);
         }
         if (cancelled) return;
         console.info("[Audio Score] main view score parsed", {
@@ -109,18 +103,12 @@ export function MainView({ api, language, filePath, fileName: activeFileName, fi
           notes: parsed.measures.reduce((total, measure) => total + measure.notes.length, 0),
           duration: parsed.totalDuration,
         });
-        const nextFileName = (activeFileName || filePath.split(/[\\/]/).pop() || "Score")
-          .replace(/\.(?:audioscore|mid|midi)$/i, "");
+        const nextFileName = activeFileName || sourceId.split(/[\\/]/).pop() || "Score";
         // Keep the file opened by this main view locally. ScorePanel also
         // publishes its local state to the shared store and may briefly emit
         // null while loading, which must not erase an already parsed score.
         setOpenedScore(parsed);
         setOpenedFileName(nextFileName);
-        setState({
-          score: parsed,
-          chordAnnotations: parsed.chordAnnotations ?? [],
-          fileName: nextFileName,
-        });
       } catch (error) {
         if (!cancelled) {
           console.error("[Audio Score] main view file load failed", {
@@ -132,7 +120,7 @@ export function MainView({ api, language, filePath, fileName: activeFileName, fi
       }
     })();
     return () => { cancelled = true; };
-  }, [activeFileName, api, fileContent, filePath]);
+  }, [activeFileName, api, fileContent, filePath, sourceId, useSidebar]);
 
   // Highlight current measure during playback
   React.useEffect(() => {
@@ -140,8 +128,7 @@ export function MainView({ api, language, filePath, fileName: activeFileName, fi
       if (highlightMeasure !== 0) setHighlightMeasure(0);
       return;
     }
-    const beatDuration = 60 / score.bpm;
-    const measureDuration = beatDuration * score.beatsPerMeasure;
+    const measureDuration = measureSeconds(score.bpm, score.beatsPerMeasure, score.beatUnit);
     const downbeat = score.downbeatOffset ?? 0;
     let prevMeasure = -1;
     let rafId = 0;
@@ -161,6 +148,8 @@ export function MainView({ api, language, filePath, fileName: activeFileName, fi
     return () => cancelAnimationFrame(rafId);
   }, [playbackHandle, score]);
 
+  const hasScore = !!score;
+
   // Track canvas area width (excluding padding) via ResizeObserver
   React.useEffect(() => {
     const el = canvasAreaRef.current;
@@ -173,7 +162,7 @@ export function MainView({ api, language, filePath, fileName: activeFileName, fi
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [hasScore]);
 
   // Read CSS variables for dark mode colors
   const getColors = React.useCallback(() => {
@@ -236,7 +225,7 @@ export function MainView({ api, language, filePath, fileName: activeFileName, fi
     playbackHandle?.stop();
     const handle = playScore(score!, startMeasure);
     ownedPlaybackRef.current = handle;
-    setState({ playbackHandle: handle, playFromMeasure: null });
+    setState({ playbackHandle: handle });
     void handle.finished.then(() => {
       if (ownedPlaybackRef.current !== handle) return;
       ownedPlaybackRef.current = null;
@@ -250,7 +239,7 @@ export function MainView({ api, language, filePath, fileName: activeFileName, fi
     if (playbackHandle) {
       playbackHandle.stop();
       ownedPlaybackRef.current = null;
-      setState({ playbackHandle: null, playFromMeasure: null });
+      setState({ playbackHandle: null });
       return;
     }
     if (score) startPlayback();

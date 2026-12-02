@@ -22,7 +22,7 @@ import {
   KeySignature,
   ClefType,
 } from "../types";
-import { midiToFrequency } from "./musicTheory";
+import { measureSeconds, midiToFrequency } from "./musicTheory";
 
 /** A beat position: one or more notes sharing the same startTime. */
 export interface BeatGroup {
@@ -227,8 +227,8 @@ export function parseScoreText(text: string): ScoreData | null {
 
   // Parse measures
   const measures: Measure[] = [];
-  const beatDuration = 60 / bpm;
-  const measureDuration = beatDuration * beatsPerMeasure;
+  if (bpm <= 0 || beatsPerMeasure <= 0 || beatUnit <= 0) return null;
+  const measureDuration = measureSeconds(bpm, beatsPerMeasure, beatUnit);
   let hasMeasures = false;
 
   for (const line of lines) {
@@ -265,4 +265,22 @@ export function parseScoreText(text: string): ScoreData | null {
   if (!hasMeasures) return null;
 
   return { bpm, beatsPerMeasure, beatUnit, key, clef, measures, totalDuration };
+}
+
+/** Validate fields used by the score renderer and the playback clock. */
+export function parseScoreJson(text: string): ScoreData {
+  const score: ScoreData = JSON.parse(text);
+  const positive = (n: number) => Number.isFinite(n) && n > 0;
+  if (!score || !positive(score.bpm) || !positive(score.beatsPerMeasure) ||
+      !positive(score.beatUnit) || !Number.isFinite(score.totalDuration) ||
+      !score.key || !Number.isInteger(score.key.accidentals) || Math.abs(score.key.accidentals) > 7 ||
+      (score.downbeatOffset != null && !Number.isFinite(score.downbeatOffset)) ||
+      !Array.isArray(score.measures) || !score.measures.every(m =>
+        m && Number.isInteger(m.number) && m.number >= 1 && Array.isArray(m.notes) &&
+        m.notes.every(n => n && Number.isInteger(n.midi) && n.midi >= -1 && n.midi <= 127 &&
+          Number.isFinite(n.startTime) && Number.isFinite(n.duration) && VALID_DURATIONS.has(n.durationType))
+      )) {
+    throw new Error("Invalid Audio Score file.");
+  }
+  return score;
 }

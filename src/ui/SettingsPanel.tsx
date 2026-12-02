@@ -40,6 +40,7 @@ export function SettingsPanel({ api, language, onClose }: SettingsPanelProps) {
 
   const handleSave = async () => {
     await api.storage.set("analysisSettings", settings);
+    window.dispatchEvent(new Event("audio-score-settings-saved"));
     onClose?.();
   };
 
@@ -50,7 +51,7 @@ export function SettingsPanel({ api, language, onClose }: SettingsPanelProps) {
   if (!loaded) return null;
 
   return (
-    <div className="audio-score-settings">
+    <form className="audio-score-settings" onSubmit={event => { event.preventDefault(); void handleSave(); }}>
       <h3>{i.settingsTitle}</h3>
 
       <div className="audio-score-settings-grid">
@@ -87,6 +88,7 @@ export function SettingsPanel({ api, language, onClose }: SettingsPanelProps) {
         <label>{i.beatsPerMeasure}</label>
         <input
           type="number"
+          required
           value={settings.beatsPerMeasure}
           min={1}
           max={12}
@@ -124,20 +126,20 @@ export function SettingsPanel({ api, language, onClose }: SettingsPanelProps) {
       </div>
 
       <div className="audio-score-settings-actions">
-        <button className="audio-score-btn" onClick={handleReset}>
+        <button type="button" className="audio-score-btn" onClick={handleReset}>
           {i.resetDefaults}
         </button>
         <div className="audio-score-settings-right">
           {onClose && (
-            <button className="audio-score-btn" onClick={onClose}>
+            <button type="button" className="audio-score-btn" onClick={onClose}>
               {i.cancel}
             </button>
           )}
-          <button className="audio-score-btn mod-cta" onClick={handleSave}>
+          <button type="submit" className="audio-score-btn mod-cta">
             {i.save}
           </button>
         </div>
       </div>
-    </div>
+    </form>
   );
 }

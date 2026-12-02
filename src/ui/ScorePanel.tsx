@@ -14,8 +14,9 @@ import { saveTemporary } from "../storage/idb";
 import { playScore, PlaybackHandle } from "../core/player";
 import type { ChordAnnotation } from "../core/aiService";
 import { analyzeChords } from "../core/aiService";
-import { setState, useStore } from "../store";
-import { readPluginBinary } from "../host";
+import { getState, setState, useStore } from "../store";
+import { parseScoreJson } from "../core/scoreParser";
+import { readPluginBinary, decodeWorkspaceContent } from "../host";
 
 interface PluginAPI {
   language?: string;
@@ -79,18 +80,37 @@ function downloadBlob(blob: Blob, name: string) {
   URL.revokeObjectURL(url);
 }
 
-export function ScorePanel({ api, language, fileId: activeFileId, fileName: activeFileName }: ScorePanelProps) {
+export function ScorePanel(props: ScorePanelProps) {
+  return <SourcePicker key={JSON.stringify([props.fileId, props.fileName])} {...props} />;
+}
+
+function SourcePicker(props: ScorePanelProps) {
+  const [selection, setSelection] = React.useState<{ file?: File; revision: number }>({ revision: 0 });
+  return <SourcePanel
+    key={selection.revision}
+    {...props}
+    fileId={selection.file ? undefined : props.fileId}
+    fileName={selection.file?.name ?? props.fileName}
+    sidebarFileId={props.fileId}
+    localFile={selection.file}
+    loadFile={(file) => setSelection(previous => ({ file, revision: previous.revision + 1 }))}
+  />;
+}
+
+function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFileName, localFile, loadFile, sidebarFileId }:
+  ScorePanelProps & { localFile?: File; sidebarFileId?: string; loadFile(file: File): void }) {
   const i = t(language ?? api.language);
 
-  const [phase, setPhase] = React.useState<Phase>("idle");
+  const [phase, setPhase] = React.useState<Phase>(localFile ? "loading" : "idle");
   const [progress, setProgress] = React.useState<AnalysisProgress | null>(null);
   const [score, setScore] = React.useState<ScoreData | null>(null);
   const [error, setError] = React.useState<string>("");
-  const [fileName, setFileName] = React.useState<string>("");
-  const [scoreFileId, setScoreFileId] = React.useState<string | null>(null);
-  const scoreFileIdRef = React.useRef<string | null>(null);
+  const fileName = activeFileName ?? "";
+  const analysisRevision = React.useRef(0);
+  React.useLayoutEffect(() => {
+    return () => { analysisRevision.current++; };
+  }, []);
   const [settings, setSettings] = React.useState<AnalysisSettings>(DEFAULT_SETTINGS);
-  const [playing, setPlaying] = React.useState(false);
   const [bpmInput, setBpmInput] = React.useState("");
 
   // AI state
@@ -99,7 +119,7 @@ export function ScorePanel({ api, language, fileId: activeFileId, fileName: acti
   const [chordAnnotations, setChordAnnotations] = React.useState<ChordAnnotation[]>([]);
 
   const [showMidiModal, setShowMidiModal] = React.useState(false);
-  const midiFileIdRef = React.useRef<string | null>(null);
+  const [scoreStem, setScoreStem] = React.useState<StemName | null>(null);
 
   const [hasDecodedAudio, setHasDecodedAudio] = React.useState(false);
 
@@ -127,20 +147,23 @@ export function ScorePanel({ api, language, fileId: activeFileId, fileName: acti
     const stemSuffix = demucsStem ? `_${demucsStem}` : "";
     const json = JSON.stringify(data);
     saveTemporary(`${baseName}${stemSuffix}.json`, json).catch(() => {});
-    const created = await api.drive.createFile(`${baseName}${stemSuffix}.audioscore`, json).catch(() => null);
-    if (created) {
-      scoreFileIdRef.current = created.id;
-      setScoreFileId(created.id);
-    }
+    return api.drive.createFile(`${baseName}${stemSuffix}.audioscore`, json);
   }, [fileName, demucsStem, api.drive]);
 
   // Load settings on mount
   React.useEffect(() => {
-    api.storage.get("analysisSettings").then((saved) => {
-      if (saved && typeof saved === "object") {
+    let cancelled = false;
+    const reload = () => api.storage.get("analysisSettings").then((saved) => {
+      if (!cancelled && saved && typeof saved === "object") {
         setSettings({ ...DEFAULT_SETTINGS, ...(saved as Partial<AnalysisSettings>) });
       }
     });
+    void reload();
+    window.addEventListener("audio-score-settings-saved", reload);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("audio-score-settings-saved", reload);
+    };
   }, [api]);
 
   const AUDIO_EXTS = /\.(mp3|wav|ogg|flac|aac|m4a|webm|wma)$/i;
@@ -148,88 +171,63 @@ export function ScorePanel({ api, language, fileId: activeFileId, fileName: acti
   // Whether the currently open file is an audio file
   const isCurrentFileAudio = !!(activeFileId && activeFileName && AUDIO_EXTS.test(activeFileName));
 
-  // Reset when a non-target file is opened (e.g. .md, .txt)
   React.useEffect(() => {
-    if (!activeFileId || !activeFileName) return;
-    const isAudioScore = activeFileName.endsWith(".audioscore");
-    const isMidi = activeFileName.endsWith(".mid") || activeFileName.endsWith(".midi");
-    const isAudio = AUDIO_EXTS.test(activeFileName);
-    if (!isAudioScore && !isMidi && !isAudio) {
-      setScore(null);
-      setChordAnnotations([]);
-      setPhase("idle");
-      setError("");
-    }
-  }, [activeFileId, activeFileName]);
-
-  // Auto-load if the currently open file is a .audioscore or .mid
-  React.useEffect(() => {
-    if (!activeFileId || !activeFileName) return;
-    const isAudioScore = activeFileName.endsWith(".audioscore");
-    const isMidi = activeFileName.endsWith(".mid") || activeFileName.endsWith(".midi");
-    if (!isAudioScore && !isMidi) return;
-
-    setPhase("loading");
-    setError("");
-
-    if (isMidi) {
-      readPluginBinary(api, activeFileId)
-        .then(
-          async (buf) => {
-            try {
-              const { parseMidi } = await import("../core/midiImport");
-              const parsed = parseMidi(new Uint8Array(buf));
-              setScore(parsed);
-              setChordAnnotations([]);
-              setFileName(activeFileName.replace(/\.(mid|midi)$/, ""));
-              scoreFileIdRef.current = null;
-              setScoreFileId(null);
-              setPhase("done");
-            } catch {
-              setPhase("idle");
-            }
-          },
-          () => { setPhase("idle"); },
-        );
-      return;
-    }
-
-    const loadText = api.drive.readFile
-      ? api.drive.readFile(activeFileId)
-      : fetch(`/api/drive/files?action=raw&fileId=${encodeURIComponent(activeFileId)}`)
-          .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.text(); });
-
-    loadText.then(
-      async (text) => {
+    if (!activeFileName) return;
+    let cancelled = false;
+    async function loadSource() {
+      if (/\.midi?$/i.test(fileName) && (localFile || activeFileId)) {
+        const { parseMidi } = await import("../core/midiImport");
+        const bytes = localFile ? await localFile.arrayBuffer() : await readPluginBinary(api, activeFileId!);
+        if (cancelled) return;
+        setScore(parseMidi(new Uint8Array(bytes)));
+      } else if (/\.audioscore$/i.test(fileName) && activeFileId) {
+        const text = api.drive.readFile
+          ? await api.drive.readFile(activeFileId)
+          : await fetch(`/api/drive/files?action=raw&fileId=${encodeURIComponent(activeFileId)}`).then(r => {
+              if (!r.ok) throw new Error(`HTTP ${r.status}`);
+              return r.text();
+            });
+        if (cancelled) return;
+        const parsed = parseScoreJson(text.startsWith("data:")
+          ? new TextDecoder().decode(decodeWorkspaceContent(text)) : text);
+        setScore(parsed);
+        setChordAnnotations(parsed.chordAnnotations ?? []);
+      } else if (localFile) {
+        const bytes = await localFile.arrayBuffer();
+        if (cancelled) return;
+        const ctx = new AudioContext();
         try {
-          const parsed = JSON.parse(text) as ScoreData;
-          if (parsed && parsed.measures) {
-            setScore(parsed);
-            setChordAnnotations(parsed.chordAnnotations ?? []);
-            setFileName(activeFileName.replace(/\.audioscore$/, ""));
-            scoreFileIdRef.current = activeFileId;
-            setScoreFileId(activeFileId);
-            setPhase("done");
-          } else {
-            setPhase("idle");
-          }
-        } catch {
-          setPhase("idle");
+          const audio = await ctx.decodeAudioData(bytes);
+          if (cancelled) return;
+          audioRef.current = audio;
+          setHasDecodedAudio(true);
+          setPhase("loaded");
+        } finally {
+          await ctx.close();
         }
-      },
-      () => {
-        setPhase("idle");
-      },
-    );
-  }, [activeFileId, activeFileName, api]);
+        return;
+      } else {
+        return;
+      }
+      setPhase("done");
+    }
+    void loadSource().catch(error => {
+      if (!cancelled) {
+        setError(String(error));
+        setPhase("error");
+      }
+    });
+    return () => { cancelled = true; };
+  }, [localFile, activeFileId, activeFileName, fileName, api]);
 
   // Stop playback when score changes or on unmount
   React.useEffect(() => {
     return () => {
       if (playbackRef.current) {
-        playbackRef.current.stop();
+        const handle = playbackRef.current;
+        handle.stop();
         playbackRef.current = null;
-        setPlaying(false);
+        if (getState().playbackHandle === handle) setState({ playbackHandle: null });
       }
     };
   }, [score]);
@@ -247,30 +245,14 @@ export function ScorePanel({ api, language, fileId: activeFileId, fileName: acti
   }, [demucsStem]);
 
   // Sync score, chordAnnotations, and fileName to shared store for main view
-  React.useEffect(() => { setState({ score }); }, [score]);
-  React.useEffect(() => { setState({ chordAnnotations }); }, [chordAnnotations]);
-  React.useEffect(() => { setState({ fileName }); }, [fileName]);
-
-  // Watch playFromMeasure from store (set by MainView canvas click)
-  const { playFromMeasure } = useStore();
   React.useEffect(() => {
-    if (playFromMeasure == null || !score) return;
-    // Stop current playback
-    if (playbackRef.current) {
-      playbackRef.current.stop();
-      playbackRef.current = null;
-    }
-    const handle = playScore(score, playFromMeasure);
-    playbackRef.current = handle;
-    setState({ playbackHandle: handle, playFromMeasure: null });
-    setPlaying(true);
-    handle.finished.then(() => {
-      if (playbackRef.current !== handle) return;
-      playbackRef.current = null;
-      setState({ playbackHandle: null });
-      setPlaying(false);
-    });
-  }, [playFromMeasure, score]);
+    setState({ score, chordAnnotations, fileName, sidebarFileId });
+  }, [score, chordAnnotations, fileName, sidebarFileId]);
+  React.useEffect(() => () => {
+    setState({ score: null, chordAnnotations: [], fileName: "", sidebarFileId: undefined });
+  }, []);
+
+  const { playbackHandle } = useStore();
 
   const progressLabel = (p: AnalysisProgress): string => {
     const labels: Record<AnalysisProgress["stage"], string> = {
@@ -287,41 +269,6 @@ export function ScorePanel({ api, language, fileId: activeFileId, fileName: acti
   };
 
   /**
-   * Decode an ArrayBuffer to AudioBuffer and enter "loaded" state.
-   * Does NOT run analysis — user triggers that separately.
-   */
-  const decodeAudio = React.useCallback(
-    async (arrayBuffer: ArrayBuffer, name: string) => {
-      setPhase("loading");
-      setError("");
-      setFileName(name);
-      setScore(null);
-      audioRef.current = null;
-      setHasDecodedAudio(false);
-      demucsBufferRef.current = null;
-      stemBuffers.current.clear();
-      setDemucsStem(null);
-      setDemucsDone(false);
-      setDemucsError("");
-
-      const audioCtx = new AudioContext();
-      try {
-        const audioBuffer = await audioCtx.decodeAudioData(arrayBuffer);
-        audioRef.current = audioBuffer;
-        setHasDecodedAudio(true);
-        setPhase("loaded");
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        setError(`${i.errorDecode}: ${msg}`);
-        setPhase("error");
-      } finally {
-        await audioCtx.close();
-      }
-    },
-    [i],
-  );
-
-  /**
    * Ensure audio is decoded. For Drive files, fetch and decode on demand.
    * Returns the AudioBuffer or null on failure.
    */
@@ -334,7 +281,6 @@ export function ScorePanel({ api, language, fileId: activeFileId, fileName: acti
       const audioBuffer = await audioCtx.decodeAudioData(buf);
       audioRef.current = audioBuffer;
       setHasDecodedAudio(true);
-      setFileName(activeFileName);
       return audioBuffer;
     } finally {
       await audioCtx.close();
@@ -346,13 +292,17 @@ export function ScorePanel({ api, language, fileId: activeFileId, fileName: acti
    * Uses the Demucs-separated buffer if available, otherwise the raw audio.
    */
   const runAnalysis = React.useCallback(async () => {
+    const revision = ++analysisRevision.current;
+    const isCurrent = () => analysisRevision.current === revision;
     setPhase("analyzing");
+    setAiError("");
     setError("");
     setScore(null);
 
     try {
       setProgress({ stage: "decoding", percent: 0 });
       const decoded = await ensureAudioDecoded();
+      if (!isCurrent()) return;
       if (!decoded) { setPhase("error"); setError(i.errorNoAudio); return; }
       const analysisBuffer = demucsBufferRef.current ?? decoded;
       let notes;
@@ -368,7 +318,7 @@ export function ScorePanel({ api, language, fileId: activeFileId, fileName: acti
         setProgress({ stage: "loading_model", percent: 10 });
         notes = await detectPitchBasicPitch(
           analysisBuffer,
-          (pct) => setProgress({ stage: "pitch", percent: 10 + pct * 75 }),
+          (pct) => setProgress({ stage: "pitch", percent: 10 + pct * 0.75 }),
           settings.onsetThreshold,
           settings.frameThreshold,
         );
@@ -377,32 +327,43 @@ export function ScorePanel({ api, language, fileId: activeFileId, fileName: acti
       setProgress({ stage: "quantizing", percent: 85 });
       await new Promise((r) => setTimeout(r, 0));
 
-      const bpmOverride = bpmInput ? parseInt(bpmInput, 10) || 0 : 0;
+      if (!isCurrent()) return;
+      const bpmOverride = bpmInput ? Number(bpmInput) : settings.bpmOverride;
+      if (!Number.isFinite(bpmOverride) || bpmOverride < 0 || bpmOverride > 300) throw new Error(i.bpmOverride);
       const scoreData = buildScoreFromNotes(notes, { ...settings, bpmOverride });
 
       setProgress({ stage: "done", percent: 100 });
       setScore(scoreData);
+      setScoreStem(demucsStem);
       setChordAnnotations([]);
-      setPhase("done");
 
       // Save immediately so file appears in FileTree
-      await saveScoreToDrive(scoreData);
-
-      // Run chord analysis in background, save again when done
+      let saved;
+      try {
+        saved = await saveScoreToDrive(scoreData);
+      } catch (err) {
+        if (isCurrent()) setAiError(`${i.exportError}: ${String(err)}`);
+      }
+      if (!isCurrent()) return;
+      setPhase("done");
       const totalN = scoreData.measures.reduce((s, m) => s + m.notes.length, 0);
       if (api.gemini && totalN > 0) {
+        const savedId = saved?.id;
         analyzeChords(api.gemini, scoreData).then(async (chords) => {
-          if (chords.length === 0) return;
+          if (!isCurrent() || chords.length === 0) return;
           setChordAnnotations(chords);
-          await saveScoreToDrive({ ...scoreData, chordAnnotations: chords });
-        }).catch(() => {});
+          if (savedId) {
+            await api.drive.updateFile(savedId, JSON.stringify({ ...scoreData, chordAnnotations: chords }));
+          }
+        }).catch(err => { if (isCurrent()) setAiError(String(err)); });
       }
     } catch (err) {
+      if (!isCurrent()) return;
       const msg = err instanceof Error ? err.message : String(err);
       setError(`${i.errorAnalysis}: ${msg}`);
       setPhase("error");
     }
-  }, [settings, bpmInput, i, api, saveScoreToDrive, ensureAudioDecoded]);
+  }, [settings, bpmInput, i, api, demucsStem, saveScoreToDrive, ensureAudioDecoded]);
 
   /**
    * Run Demucs separateAll to get all 6 stems at once.
@@ -449,44 +410,6 @@ export function ScorePanel({ api, language, fileId: activeFileId, fileName: acti
     }
   }, [demucsRunning, api.assets, demucsWorkers, ensureAudioDecoded, i]);
 
-  /**
-   * Handle file input change — decode only, don't analyze yet.
-   */
-  const loadFile = React.useCallback(
-    (file: File) => {
-      if (file.name.endsWith(".mid") || file.name.endsWith(".midi")) {
-        file.arrayBuffer().then(
-          async (buf) => {
-            try {
-              const { parseMidi } = await import("../core/midiImport");
-              const parsed = parseMidi(new Uint8Array(buf));
-              setScore(parsed);
-              setChordAnnotations([]);
-              setFileName(file.name.replace(/\.(mid|midi)$/, ""));
-              setPhase("done");
-            } catch (err) {
-              setError(err instanceof Error ? err.message : String(err));
-              setPhase("error");
-            }
-          },
-          (err) => {
-            setError(err instanceof Error ? err.message : String(err));
-            setPhase("error");
-          }
-        );
-        return;
-      }
-      file.arrayBuffer().then(
-        (buf) => decodeAudio(buf, file.name),
-        (err) => {
-          setError(`${i.errorDecode}: ${err instanceof Error ? err.message : String(err)}`);
-          setPhase("error");
-        }
-      );
-    },
-    [decodeAudio, i]
-  );
-
   const handleFileChange = React.useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
@@ -514,17 +437,9 @@ export function ScorePanel({ api, language, fileId: activeFileId, fileName: acti
    * Toggle score playback.
    */
   const handlePlayStop = React.useCallback(() => {
-    console.info("[Audio Score] side view playback button", {
-      playing,
-      hasScore: !!score,
-      measures: score?.measures.length ?? 0,
-      notes: score?.measures.reduce((total, measure) => total + measure.notes.length, 0) ?? 0,
-    });
-    if (playing && playbackRef.current) {
-      playbackRef.current.stop();
-      playbackRef.current = null;
+    if (playbackHandle) {
+      playbackHandle.stop();
       setState({ playbackHandle: null });
-      setPlaying(false);
       return;
     }
 
@@ -533,15 +448,13 @@ export function ScorePanel({ api, language, fileId: activeFileId, fileName: acti
     const handle = playScore(score);
     playbackRef.current = handle;
     setState({ playbackHandle: handle });
-    setPlaying(true);
 
     handle.finished.then(() => {
       if (playbackRef.current !== handle) return;
       playbackRef.current = null;
-      setState({ playbackHandle: null });
-      setPlaying(false);
+      if (getState().playbackHandle === handle) setState({ playbackHandle: null });
     });
-  }, [playing, score]);
+  }, [playbackHandle, score]);
 
   // AI helper: show success message for 3 seconds
   const showAiSuccess = React.useCallback((msg: string) => {
@@ -562,9 +475,9 @@ export function ScorePanel({ api, language, fileId: activeFileId, fileName: acti
     const { exportScoreToMidi } = require("../core/midiExport");
     const midiData: Uint8Array = exportScoreToMidi(score);
     const baseName = fileName ? fileName.replace(/\.[^.]+$/, "") : "score";
-    const stemSuffix = demucsStem ? `_${demucsStem}` : "";
+    const stemSuffix = scoreStem ? `_${scoreStem}` : "";
     return { midiData, name: `${baseName}${stemSuffix}.mid` };
-  }, [score, fileName, demucsStem]);
+  }, [score, fileName, scoreStem]);
 
   /** Download MIDI as file. */
   const handleMidiDownload = React.useCallback(() => {
@@ -581,18 +494,12 @@ export function ScorePanel({ api, language, fileId: activeFileId, fileName: acti
   /** Save MIDI to Google Drive (IndexedDB). */
   const handleMidiDrive = React.useCallback(async () => {
     setShowMidiModal(false);
-    const result = buildMidi();
-    if (!result) return;
-    showAiSuccess(i.midiSaving);
     try {
+      const result = buildMidi();
+      if (!result) return;
+      showAiSuccess(i.midiSaving);
       const buf = result.midiData.buffer.slice(result.midiData.byteOffset, result.midiData.byteOffset + result.midiData.byteLength) as ArrayBuffer;
-      const fid = midiFileIdRef.current;
-      if (fid) {
-        await api.drive.updateFile(fid, buf);
-      } else {
-        const created = await api.drive.createFile(result.name, buf);
-        if (created) midiFileIdRef.current = created.id;
-      }
+      await api.drive.createFile(result.name, buf);
       showAiSuccess(i.midiExportSuccess);
     } catch (err) { showAiError(err); }
   }, [buildMidi, api.drive, i, showAiSuccess, showAiError]);
@@ -630,7 +537,8 @@ export function ScorePanel({ api, language, fileId: activeFileId, fileName: acti
     stemPlaybackRef.current = { ctx, src };
     setStemPlaying(true);
     src.onended = () => {
-      ctx.close();
+      if (stemPlaybackRef.current?.src !== src) return;
+      void ctx.close();
       stemPlaybackRef.current = null;
       setStemPlaying(false);
     };
@@ -638,7 +546,7 @@ export function ScorePanel({ api, language, fileId: activeFileId, fileName: acti
 
   // Count total notes
   const totalNotes = score
-    ? score.measures.reduce((sum, m) => sum + m.notes.length, 0)
+    ? score.measures.reduce((sum, m) => sum + m.notes.filter(n => n.midi >= 0).length, 0)
     : 0;
 
   // Whether we have an audio source to work with
@@ -799,7 +707,7 @@ export function ScorePanel({ api, language, fileId: activeFileId, fileName: acti
                 className="audio-score-model-select"
                 value={settings.detectorType}
                 onChange={(e) => setSettings((prev) => ({ ...prev, detectorType: e.target.value as any }))}
-                disabled={phase === "analyzing"}
+                disabled={phase === "analyzing" || demucsRunning}
               >
                 <option value="basic_pitch">{i.detectorBasicPitch}</option>
                 <option value="piano_transcription">{i.detectorPianoTranscription}</option>
@@ -807,7 +715,7 @@ export function ScorePanel({ api, language, fileId: activeFileId, fileName: acti
               <button
                 className="audio-score-btn mod-cta audio-score-load-btn"
                 onClick={runAnalysis}
-                disabled={phase === "analyzing"}
+                disabled={phase === "analyzing" || demucsRunning}
               >
                 {phase === "analyzing" ? i.analyzing : i.analyze}
               </button>
@@ -857,6 +765,7 @@ export function ScorePanel({ api, language, fileId: activeFileId, fileName: acti
               </div>
             </div>
 
+            {aiError && <div className="audio-score-ai-error">{aiError}</div>}
             {totalNotes === 0 && (
               <div className="audio-score-no-notes">{i.noNotes}</div>
             )}
@@ -866,14 +775,13 @@ export function ScorePanel({ api, language, fileId: activeFileId, fileName: acti
               <>
                 <div className="audio-score-actions">
                   <button className="audio-score-btn" onClick={handlePlayStop}>
-                    {playing ? i.stop : i.play}
+                    {playbackHandle ? i.stop : i.play}
                   </button>
                   <button className="audio-score-btn" onClick={() => setShowMidiModal(true)}>
                     {i.midiExport}
                   </button>
                 </div>
                 {aiMessage && <div className="audio-score-ai-msg">{aiMessage}</div>}
-                {aiError && <div className="audio-score-ai-error">{aiError}</div>}
               </>
             )}
 
