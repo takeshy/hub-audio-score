@@ -5,6 +5,8 @@
 
 [English](README.md)
 
+Obsidian 版は専用リポジトリ [obsidian-audio-score](https://github.com/takeshy/obsidian-audio-score) で配布・開発しています。
+
 ## 機能
 
 - **2種類のピッチ検出モデル**

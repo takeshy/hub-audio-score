@@ -4,6 +4,8 @@ A shared [kiokuflow](https://github.com/takeshy/kiokuflow) and kiokuflow-desktop
 
 [Japanese / 日本語](README_ja.md)
 
+The Obsidian plugin is maintained in [obsidian-audio-score](https://github.com/takeshy/obsidian-audio-score).
+
 ## Features
 
 - **Two pitch detection models**
