@@ -10,10 +10,8 @@ import {
   ClefType,
   KeySignature,
   Measure,
-  DurationType,
-  DURATION_BEATS,
 } from "../types";
-import { measureSeconds, midiToStaffPosition, getAccidental } from "../core/musicTheory";
+import { midiToStaffPosition, getAccidental } from "../core/musicTheory";
 import type { ChordAnnotation } from "../core/aiService";
 import { BeatGroup, groupBeats, measuresToText } from "../core/scoreParser";
 
@@ -60,69 +58,6 @@ const DURATION_WIDTH: Record<string, number> = {
 function beatUnits(bg: BeatGroup): number {
   const base = DURATION_WIDTH[bg.durationType] ?? 1.0;
   return bg.dotted ? base * 1.3 : base;
-}
-
-/** Rest duration types, largest first. */
-const REST_TYPES: DurationType[] = ["whole", "half", "quarter", "eighth", "sixteenth", "thirty_second"];
-
-function makeRest(startTime: number, durationSec: number, durationType: DurationType): DetectedNote {
-  return { midi: -1, name: "rest", startTime, duration: durationSec, durationType, dotted: false, frequency: 0, amplitude: 0 };
-}
-
-/**
- * Ensure every measure has rests filling gaps between notes.
- * Skips measures that already contain rests.
- */
-function ensureRests(score: ScoreData): void {
-  const beatDur = 60 / score.bpm;
-  const measureDur = measureSeconds(score.bpm, score.beatsPerMeasure, score.beatUnit);
-  const downbeat = score.downbeatOffset ?? 0;
-
-  for (const measure of score.measures) {
-    // Skip if already has rests
-    if (measure.notes.some((n) => n.midi < 0)) continue;
-
-    const mStart = downbeat + (measure.number - 1) * measureDur;
-    const mEnd = mStart + measureDur;
-    const sorted = [...measure.notes].sort((a, b) => a.startTime - b.startTime);
-    const filled: DetectedNote[] = [];
-    let cursor = mStart;
-    const tol = beatDur * 0.06;
-
-    let i = 0;
-    while (i < sorted.length) {
-      const noteStart = sorted[i].startTime;
-      // Fill gap before this note
-      if (noteStart > cursor + tol) {
-        emitRests(filled, cursor, noteStart, beatDur);
-      }
-      // Collect chord (simultaneous notes)
-      let maxEnd = 0;
-      while (i < sorted.length && Math.abs(sorted[i].startTime - noteStart) < tol) {
-        filled.push(sorted[i]);
-        maxEnd = Math.max(maxEnd, sorted[i].startTime + sorted[i].duration);
-        i++;
-      }
-      cursor = Math.max(cursor, maxEnd);
-    }
-    // Fill gap at end
-    if (mEnd > cursor + tol) {
-      emitRests(filled, cursor, mEnd, beatDur);
-    }
-    measure.notes = filled;
-  }
-}
-
-function emitRests(out: DetectedNote[], from: number, to: number, beatDur: number): void {
-  let cursor = from;
-  const tol = beatDur * 0.06;
-  for (const rt of REST_TYPES) {
-    const dur = DURATION_BEATS[rt] * beatDur;
-    while (cursor + dur <= to + tol) {
-      out.push(makeRest(cursor, dur, rt));
-      cursor += dur;
-    }
-  }
 }
 
 export interface RenderOptions {
@@ -176,7 +111,6 @@ export function calculateSize(
   options: RenderOptions
 ): { width: number; height: number } {
   const opts = { ...DEFAULT_OPTIONS, ...options };
-  ensureRests(score);
   const hasChords = opts.chordAnnotations && opts.chordAnnotations.length > 0;
   const topMargin = computeTopMargin(score, hasChords ? TOP_MARGIN + CHORD_TOP_EXTRA : TOP_MARGIN);
   const systemGap = hasChords ? SYSTEM_GAP + CHORD_TOP_EXTRA : SYSTEM_GAP;
@@ -193,6 +127,11 @@ export interface SystemLayout {
 /** Fixed number of measures per system. */
 const MEASURES_PER_SYSTEM = 3;
 
+function meterChanged(score: ScoreData, measure: Measure) {
+  const prev = score.measures[measure.number - 2];
+  return !prev || prev.totalBeats !== measure.totalBeats || prev.beatUnit !== measure.beatUnit;
+}
+
 function layoutSystems(
   score: ScoreData,
   opts: Required<RenderOptions>,
@@ -201,11 +140,15 @@ function layoutSystems(
 ): { systems: SystemLayout[]; canvasWidth: number } {
   const systems: SystemLayout[] = [];
 
-  for (let i = 0; i < score.measures.length; i += MEASURES_PER_SYSTEM) {
+  for (let i = 0; i < score.measures.length;) {
+    let end = i + 1;
+    while (end < score.measures.length && end - i < Math.max(1, Math.min(MEASURES_PER_SYSTEM, Math.floor(opts.width / 240))) &&
+      !meterChanged(score, score.measures[end])) end++;
     systems.push({
-      measures: score.measures.slice(i, i + MEASURES_PER_SYSTEM),
+      measures: score.measures.slice(i, end),
       y: topMargin + systems.length * (STAFF_HEIGHT + systemGap),
     });
+    i = end;
   }
 
   return { systems, canvasWidth: opts.width };
@@ -226,7 +169,6 @@ export function getSystemLayouts(
   bottomMargin: number;
 } {
   const fullOpts = { ...DEFAULT_OPTIONS, ...opts };
-  ensureRests(score);
   const hasChords = fullOpts.chordAnnotations && fullOpts.chordAnnotations.length > 0;
   const topM = computeTopMargin(score, hasChords ? TOP_MARGIN + CHORD_TOP_EXTRA : TOP_MARGIN);
   const sysGap = hasChords ? SYSTEM_GAP + CHORD_TOP_EXTRA : SYSTEM_GAP;
@@ -253,26 +195,25 @@ export function renderScore(
   const hasChords = opts.chordAnnotations && opts.chordAnnotations.length > 0;
   const topMargin = computeTopMargin(score, hasChords ? TOP_MARGIN + CHORD_TOP_EXTRA : TOP_MARGIN);
   const systemGap = hasChords ? SYSTEM_GAP + CHORD_TOP_EXTRA : SYSTEM_GAP;
-  // Ensure rests are present in measure data
-  ensureRests(score);
 
   const { systems, canvasWidth } = layoutSystems(score, opts, topMargin, systemGap);
 
-  // Clear
+  renderSystems(ctx, score, systems, { ...opts, width: canvasWidth });
+}
+
+/** Draw a page of systems with page-relative coordinates. */
+export function renderSystems(
+  ctx: CanvasRenderingContext2D, score: ScoreData, systems: SystemLayout[], options: RenderOptions,
+) {
+  const opts = { ...DEFAULT_OPTIONS, ...options };
   ctx.fillStyle = opts.backgroundColor;
-  ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-
-  // Use canvasWidth for staff line right edge
-  const renderOpts = { ...opts, width: canvasWidth };
-
-  // Draw score header (tempo + key) above the first system
-  if (systems.length > 0) {
-    drawScoreHeader(ctx, systems[0].y, renderOpts.width, score, opts.noteColor);
+  ctx.fillRect(0, 0, opts.width, ctx.canvas.height / ctx.getTransform().d);
+  if (systems[0]?.measures[0]?.number === 1) {
+    drawScoreHeader(ctx, systems[0].y, opts.width, score, opts.noteColor);
   }
-
-  for (const system of systems) {
-    renderSystem(ctx, score, system, renderOpts);
-  }
+  const chords = new Map<string, string>();
+  for (const a of opts.chordAnnotations ?? []) chords.set(a.measureNumber + "/" + a.beatIndex, a.chordName);
+  for (const system of systems) renderSystem(ctx, score, system, opts, chords);
 }
 
 function renderSystem(
@@ -280,6 +221,7 @@ function renderSystem(
   score: ScoreData,
   system: SystemLayout,
   opts: Required<RenderOptions>,
+  chords: Map<string, string>,
 ): void {
   const staffTop = system.y;
   const staffLeft = LEFT_MARGIN;
@@ -296,9 +238,10 @@ function renderSystem(
   // Draw key signature
   decorEndX = drawKeySignature(ctx, decorEndX, staffTop, score.key.accidentals, score.clef, opts.noteColor);
 
-  // Draw time signature (only on first system)
-  if (system.measures[0]?.number === 1) {
-    drawTimeSignature(ctx, decorEndX, staffTop, score.beatsPerMeasure, score.beatUnit, opts.noteColor);
+  // Show meter changes at the beginning of a new system.
+  const first = system.measures[0];
+  if (meterChanged(score, first)) {
+    drawTimeSignature(ctx, decorEndX, staffTop, first.totalBeats, first.beatUnit ?? score.beatUnit, opts.noteColor);
     decorEndX += TIME_SIG_WIDTH;
   }
 
@@ -308,7 +251,6 @@ function renderSystem(
   const numMeasures = system.measures.length;
   const measureWidth = (staffRight - decorEndX) / numMeasures;
 
-  const chordAnns = opts.chordAnnotations ?? [];
   for (let mi = 0; mi < numMeasures; mi++) {
     const measure = system.measures[mi];
     const measureStartX = decorEndX + mi * measureWidth;
@@ -321,6 +263,7 @@ function renderSystem(
       ctx.restore();
     }
 
+    const accidentals = new Map<number, number>();
     const beats = groupBeats(measure.notes);
 
     // Total beat units in this measure for proportional placement
@@ -335,15 +278,8 @@ function renderSystem(
       const bg = beats[beatIdx];
       const noteX = measureStartX + BARLINE_GAP + (cumUnits / totalUnits) * noteAreaWidth;
 
-      // Draw chord annotation if present
-      if (chordAnns.length > 0) {
-        const ann = chordAnns.find(
-          (a) => a.measureNumber === measure.number && a.beatIndex === beatIdx,
-        );
-        if (ann) {
-          drawChordName(ctx, noteX, staffTop, ann.chordName, opts.noteColor);
-        }
-      }
+      const chord = chords.get(measure.number + "/" + beatIdx);
+      if (chord) drawChordName(ctx, noteX, staffTop, chord, opts.noteColor);
 
       // Check if this beat group is a rest (all notes have midi < 0)
       const isRest = bg.notes.every((n) => n.midi < 0);
@@ -352,7 +288,29 @@ function renderSystem(
       } else {
         // Draw all note heads + ledger lines + accidentals at the same x
         for (const note of bg.notes) {
-          drawNoteHead_full(ctx, noteX, staffTop, note, score.clef, score.key, opts.noteColor);
+          if (note.midi < 0) continue;
+          const position = midiToStaffPosition(note.midi, score.key.accidentals < 0);
+          const previous = accidentals.get(position);
+          let accidental = getAccidental(note.midi, score.key);
+          if (previous === note.midi) accidental = "";
+          else if (previous != null) {
+            const blackKey = [1, 3, 6, 8, 10].includes(note.midi % 12);
+            accidental = blackKey ? (score.key.accidentals < 0 ? "b" : "#") : "n";
+          }
+          accidentals.set(position, note.midi);
+          drawNoteHead_full(ctx, noteX, staffTop, note, score.clef, score.key, opts.noteColor, accidental);
+          if (note.tieToNext || note.continuation) {
+            const y = noteToY(note.midi, staffTop, score.clef, score.key) + 5;
+            const arc = (a: number, b: number) => {
+              ctx.beginPath();
+              ctx.moveTo(a, y);
+              ctx.quadraticCurveTo((a + b) / 2, y + 8, b, y);
+              ctx.strokeStyle = opts.noteColor;
+              ctx.stroke();
+            };
+            if (note.continuation) arc(measureStartX, noteX);
+            if (note.tieToNext) arc(noteX, measureStartX + measureWidth);
+          }
         }
         // Draw a single shared stem/flags/dot for the beat group
         drawStemForGroup(ctx, noteX, staffTop, bg, score.clef, score.key, opts.noteColor);
@@ -509,12 +467,12 @@ function drawKeySignature(
   // Sharp positions on treble clef (line/space from top, 0-indexed)
   const sharpPositions = clef === "treble"
     ? [0, 1.5, -0.5, 1, 2.5, 0.5, 2]  // F C G D A E B
-    : [2, 3.5, 1.5, 3, 4.5, 2.5, 4];   // Bass clef positions
+    : [1, 2.5, 0.5, 2, 3.5, 1.5, 3];   // Bass clef positions
 
   // Flat positions on treble clef
   const flatPositions = clef === "treble"
     ? [2, 0.5, 2.5, 1, 3, 1.5, 3.5]    // B E A D G C F
-    : [4, 2.5, 4.5, 3, 5, 3.5, 5.5];
+    : [3, 1.5, 3.5, 2, 4, 2.5, 4.5];
 
   const count = Math.abs(accidentals);
   const isSharp = accidentals > 0;
@@ -567,7 +525,8 @@ function drawNoteHead_full(
   note: DetectedNote,
   clef: ClefType,
   key: KeySignature,
-  color: string
+  color: string,
+  accidental: string,
 ): void {
   if (note.midi < 0) return;
 
@@ -575,7 +534,6 @@ function drawNoteHead_full(
 
   drawLedgerLines(ctx, x, y, staffTop, color);
 
-  const accidental = getAccidental(note.midi, key);
   if (accidental) {
     drawAccidental(ctx, x - 12, y, accidental, color);
   }
@@ -598,8 +556,8 @@ function drawStemForGroup(
   if (validNotes.length === 0) return;
 
   const ys = validNotes.map((n) => noteToY(n.midi, staffTop, clef, key));
-  const minY = Math.min(...ys);
-  const maxY = Math.max(...ys);
+  const minY = ys.reduce((a, b) => Math.min(a, b));
+  const maxY = ys.reduce((a, b) => Math.max(a, b));
   const avgY = (minY + maxY) / 2;
 
   // Stem direction: up if average note is below staff center
@@ -986,7 +944,7 @@ export function hitTestMeasure(
     if (keyAccCount > 0) {
       decorEndX += keyAccCount * KEY_SIG_WIDTH * 0.8 + 5;
     }
-    if (system.measures[0]?.number === 1) {
+    if (meterChanged(score, system.measures[0])) {
       decorEndX += TIME_SIG_WIDTH;
     }
     decorEndX += DECOR_PAD;

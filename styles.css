@@ -831,3 +831,19 @@
   color: var(--as-text-muted);
   font-size: 14px;
 }
+
+.audio-score-preview {
+  height: clamp(240px, 50vh, 600px);
+  margin-top: 12px;
+  border: 1px solid var(--as-border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.audio-score-actions {
+  flex-wrap: wrap;
+}
+
+.audio-score-ai-msg {
+  overflow-wrap: anywhere;
+}

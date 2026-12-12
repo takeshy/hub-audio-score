@@ -4,9 +4,15 @@ export function workerRequest<Reply extends { msg: string; error?: string }>(
   data: object,
   transfer: Transferable[],
   waitFor: string,
+  signal?: AbortSignal,
 ): Promise<Reply> {
   return new Promise((resolve, reject) => {
+    function abort() {
+      cleanup();
+      reject(signal!.reason);
+    }
     function cleanup() {
+      signal?.removeEventListener("abort", abort);
       worker.removeEventListener("message", onMessage);
       worker.removeEventListener("error", onError);
       worker.removeEventListener("messageerror", onError);
@@ -22,6 +28,8 @@ export function workerRequest<Reply extends { msg: string; error?: string }>(
       if (reply.msg === "ERROR") reject(new Error(reply.error));
       else resolve(reply);
     }
+    if (signal?.aborted) return abort();
+    signal?.addEventListener("abort", abort);
     worker.addEventListener("message", onMessage);
     worker.addEventListener("error", onError);
     worker.addEventListener("messageerror", onError);

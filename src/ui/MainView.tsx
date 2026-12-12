@@ -4,16 +4,14 @@
  */
 
 import * as React from "react";
-import { getState, useStore } from "../store";
+import { getState, setState, useStore, usePlayback } from "../store";
 import { renderScore, calculateSize, hitTestMeasure, RenderOptions } from "./ScoreRenderer";
 import { exportScorePdf } from "./pdfExport";
-import { setState } from "../store";
 import { t } from "../i18n";
 import { decodeWorkspaceContent, readPluginBinary } from "../host";
 import type { ScoreData } from "../types";
 import { parseScoreJson } from "../core/scoreParser";
 import { measureSeconds } from "../core/musicTheory";
-import { playScore } from "../core/player";
 
 interface MainViewProps {
   language?: string;
@@ -23,16 +21,18 @@ interface MainViewProps {
     };
   };
   fileId?: string;
+  inline?: boolean;
+  fileRoot?: string;
   filePath?: string;
   fileName?: string;
   fileContent?: string;
 }
 
 export function MainView(props: MainViewProps) {
-  return <ScoreView key={JSON.stringify([props.filePath ?? props.fileId, props.fileName])} {...props} />;
+  return <ScoreView key={JSON.stringify([props.fileRoot, props.filePath ?? props.fileId, props.fileName])} {...props} />;
 }
 
-function ScoreView({ api, language, fileId, filePath, fileName: activeFileName, fileContent }: MainViewProps) {
+function ScoreView({ api, language, inline, fileRoot, fileId, filePath, fileName: activeFileName, fileContent }: MainViewProps) {
   const sourceId = filePath ?? fileId;
   const i = t(language);
   const {
@@ -40,7 +40,7 @@ function ScoreView({ api, language, fileId, filePath, fileName: activeFileName, 
     chordAnnotations: sharedChordAnnotations,
     fileName: sharedFileName,
     sidebarFileId,
-    playbackHandle,
+    scoreSource,
   } = useStore();
 
   const [saveMsg, setSaveMsg] = React.useState("");
@@ -50,7 +50,6 @@ function ScoreView({ api, language, fileId, filePath, fileName: activeFileName, 
   const containerRef = React.useRef<HTMLDivElement>(null);
   const canvasAreaRef = React.useRef<HTMLDivElement>(null);
   const canvasRef = React.useRef<HTMLCanvasElement>(null);
-  const ownedPlaybackRef = React.useRef<ReturnType<typeof playScore> | null>(null);
   const [canvasWidth, setCanvasWidth] = React.useState(800);
   const [highlightMeasure, setHighlightMeasure] = React.useState(0);
   const [loadError, setLoadError] = React.useState("");
@@ -60,20 +59,21 @@ function ScoreView({ api, language, fileId, filePath, fileName: activeFileName, 
   const chordAnnotations = useSidebar ? sharedChordAnnotations : openedScore?.chordAnnotations;
   const fileName = useSidebar ? sharedFileName : openedFileName;
 
-  React.useEffect(() => () => {
-    const handle = ownedPlaybackRef.current;
-    if (handle) {
-      handle.stop();
-      ownedPlaybackRef.current = null;
-      if (getState().playbackHandle === handle) setState({ playbackHandle: null });
-    }
-  }, [score]);
+  const { playbackHandle, startPlayback, handlePlayStop } = usePlayback(score,
+    useSidebar ? scoreSource : fileRoot === "files" ? "files:" + sourceId : sourceId);
+
+  React.useEffect(() => {
+    const matchesSidebar = fileRoot !== "files" && sourceId === scoreSource;
+    if (inline || (!useSidebar && !matchesSidebar)) return;
+    setState({ sidebarViewers: getState().sidebarViewers + 1 });
+    return () => setState({ sidebarViewers: getState().sidebarViewers - 1 });
+  }, [inline, useSidebar, fileRoot, sourceId, scoreSource]);
 
   // A Desktop main view is mounted independently from the sidebar. Load the
   // selected score here instead of relying on ScorePanel to populate the
   // module-level store as a side effect.
   React.useEffect(() => {
-    if (!sourceId || useSidebar) return;
+    if (!sourceId || useSidebar || (fileRoot === "files" && !fileContent)) return;
     const name = activeFileName || sourceId;
     const isMidi = /\.midi?$/i.test(name);
     let cancelled = false;
@@ -120,7 +120,7 @@ function ScoreView({ api, language, fileId, filePath, fileName: activeFileName, 
       }
     })();
     return () => { cancelled = true; };
-  }, [activeFileName, api, fileContent, filePath, sourceId, useSidebar]);
+  }, [activeFileName, api, fileContent, fileRoot, filePath, sourceId, useSidebar]);
 
   // Highlight current measure during playback
   React.useEffect(() => {
@@ -130,14 +130,15 @@ function ScoreView({ api, language, fileId, filePath, fileName: activeFileName, 
     }
     const measureDuration = measureSeconds(score.bpm, score.beatsPerMeasure, score.beatUnit);
     const downbeat = score.downbeatOffset ?? 0;
+    const starts = score.measures.map((m, index) => m.startTime ?? downbeat + index * measureDuration);
     let prevMeasure = -1;
     let rafId = 0;
 
     function tick() {
       if (!playbackHandle) return;
       const absTime = playbackHandle.getElapsed();
-      const idx = Math.floor((absTime - downbeat) / measureDuration);
-      const m = Math.max(1, Math.min(idx + 1, score!.measures.length));
+      let m = Math.max(1, prevMeasure);
+      while (m < starts.length && starts[m] <= absTime + 1e-8) m++;
       if (m !== prevMeasure) {
         prevMeasure = m;
         setHighlightMeasure(m);
@@ -207,6 +208,7 @@ function ScoreView({ api, language, fileId, filePath, fileName: activeFileName, 
     if (size.width * dpr * size.height * dpr > MAX_CANVAS_AREA) {
       effectiveDpr = Math.sqrt(MAX_CANVAS_AREA / (size.width * size.height));
     }
+    effectiveDpr = Math.min(effectiveDpr, 32760 / size.height);
     canvas.width = Math.floor(size.width * effectiveDpr);
     canvas.height = Math.floor(size.height * effectiveDpr);
     canvas.style.width = `${size.width}px`;
@@ -215,35 +217,6 @@ function ScoreView({ api, language, fileId, filePath, fileName: activeFileName, 
 
     renderScore(ctx, score, opts);
   }, [score, chordAnnotations, canvasWidth, getColors, highlightMeasure]);
-
-  const startPlayback = React.useCallback((startMeasure?: number) => {
-    console.info("[Audio Score] main view starting playback", {
-      startMeasure: startMeasure ?? 1,
-      measures: score?.measures.length ?? 0,
-      notes: score?.measures.reduce((total, measure) => total + measure.notes.length, 0) ?? 0,
-    });
-    playbackHandle?.stop();
-    const handle = playScore(score!, startMeasure);
-    ownedPlaybackRef.current = handle;
-    setState({ playbackHandle: handle });
-    void handle.finished.then(() => {
-      if (ownedPlaybackRef.current !== handle) return;
-      ownedPlaybackRef.current = null;
-      if (getState().playbackHandle === handle) {
-        setState({ playbackHandle: null });
-      }
-    });
-  }, [playbackHandle, score]);
-
-  const handlePlayStop = React.useCallback(() => {
-    if (playbackHandle) {
-      playbackHandle.stop();
-      ownedPlaybackRef.current = null;
-      setState({ playbackHandle: null });
-      return;
-    }
-    if (score) startPlayback();
-  }, [playbackHandle, score, startPlayback]);
 
   // Canvas click → play from clicked measure
   const handleCanvasClick = React.useCallback(

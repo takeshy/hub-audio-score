@@ -228,6 +228,7 @@ async function initializeWorker(
   wasmBinaryBuffer: ArrayBuffer,
   modelBuffer: ArrayBuffer,
   maxChunkLen: number,
+  signal?: AbortSignal,
 ): Promise<void> {
   const wasmJs = wasmJsBuffer.slice(0);
   const wasmBin = wasmBinaryBuffer.slice(0);
@@ -235,11 +236,11 @@ async function initializeWorker(
     w,
     { msg: "LOAD_WASM", wasmJsBuffer: wasmJs, wasmBinaryBuffer: wasmBin },
     [wasmJs, wasmBin],
-    "WASM_READY",
+    "WASM_READY", signal,
   );
   const model = modelBuffer.slice(0);
-  await workerRequest<WorkerMsg>(w, { msg: "INIT_MODEL", modelBuffer: model }, [model], "MODEL_READY");
-  await workerRequest<WorkerMsg>(w, { msg: "ALLOC", maxLen: maxChunkLen }, [], "ALLOC_DONE");
+  await workerRequest<WorkerMsg>(w, { msg: "INIT_MODEL", modelBuffer: model }, [model], "MODEL_READY", signal);
+  await workerRequest<WorkerMsg>(w, { msg: "ALLOC", maxLen: maxChunkLen }, [], "ALLOC_DONE", signal);
 }
 
 /** Serialize 12 same-length Float32Array channels into a single Blob. */
@@ -305,7 +306,9 @@ export async function separateAll(
   fetchAsset: (name: string) => Promise<ArrayBuffer>,
   onProgress?: (p: SeparationProgress) => void,
   numWorkers: number = DEFAULT_NUM_WORKERS,
+  signal?: AbortSignal,
 ): Promise<Record<StemName, AudioBuffer>> {
+  signal?.throwIfAborted();
   const sessionId = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 
   // ── 1. Resample ──────────────────────────────────────────────────────────
@@ -314,13 +317,16 @@ export async function separateAll(
 
   // ── 2. Fetch shared assets ────────────────────────────────────────────────
   onProgress?.({ stage: "downloading_wasm", percent: 0 });
+  signal?.throwIfAborted();
   const wasmJsBuffer = await fetchWithCache(
     "demucs_wasm_js_v2", "demucs_onnx_simd.js", fetchAsset,
   );
   onProgress?.({ stage: "downloading_wasm", percent: 50 });
+  signal?.throwIfAborted();
   const wasmBinaryRaw = await fetchWithCache(
     "demucs_wasm_bin_v3", "demucs_onnx_simd.wasm", fetchAsset, isValidWasm,
   );
+  signal?.throwIfAborted();
   const wasmBinaryBuffer = patchWasmInitialMemory(wasmBinaryRaw);
   onProgress?.({ stage: "downloading_wasm", percent: 100 });
 
@@ -331,6 +337,7 @@ export async function separateAll(
   onProgress?.({ stage: "downloading_model", percent: 100 });
 
   // ── 3. Build overlapping chunk descriptors (≤30 s core each) ────────────
+  signal?.throwIfAborted();
   const ch0 = resampled.getChannelData(0);
   const ch1 = resampled.getChannelData(resampled.numberOfChannels > 1 ? 1 : 0);
 
@@ -364,7 +371,7 @@ export async function separateAll(
   try {
     for (let i = 0; i < actualWorkers; i++) created.push(new Worker(blobUrl));
     await Promise.all(created.map(worker =>
-      initializeWorker(worker, wasmJsBuffer, wasmBinaryBuffer, modelBuffer, maxChunkLen)
+      initializeWorker(worker, wasmJsBuffer, wasmBinaryBuffer, modelBuffer, maxChunkLen, signal)
     ));
 
     onProgress?.({ stage: "initializing", percent: 100 });
@@ -372,6 +379,7 @@ export async function separateAll(
 
     async function workerLoop(w: Worker): Promise<void> {
       while (nextChunk < nChunks) {
+        signal?.throwIfAborted();
         const idx = nextChunk++;
         const chunk = chunks[idx];
         const L = new Float32Array(chunk.L!);
@@ -383,7 +391,7 @@ export async function separateAll(
           w,
           { msg: "PROCESS", leftChannel: L.buffer, rightChannel: R.buffer },
           [L.buffer, R.buffer],
-          "SEPARATED",
+          "SEPARATED", signal,
         )) as { msg: "SEPARATED"; channels: ArrayBuffer[] };
 
         await saveTemporary(
@@ -398,9 +406,8 @@ export async function separateAll(
 
     await Promise.all(created.map((w) => workerLoop(w)));
   } catch (e) {
-    for (let i = 0; i < nChunks; i++) {
-      deleteTemporary(`${CHUNK_IDB_PREFIX}${sessionId}_${i}`).catch(() => {});
-    }
+    created.splice(0).forEach(worker => worker.terminate());
+    await Promise.all(chunks.map((_, i) => deleteTemporary(`${CHUNK_IDB_PREFIX}${sessionId}_${i}`).catch(() => {})));
     throw e;
   } finally {
     URL.revokeObjectURL(blobUrl);
@@ -413,6 +420,7 @@ export async function separateAll(
 
   try {
     for (let s = 0; s < NUM_STEMS; s++) {
+      signal?.throwIfAborted();
       const outL = new Float32Array(totalFrames);
       const outR = new Float32Array(totalFrames);
 
@@ -421,6 +429,7 @@ export async function separateAll(
         const isFirst = i === 0;
         const isLast  = i === nChunks - 1;
 
+        signal?.throwIfAborted();
         const blob = await getTemporary(`${CHUNK_IDB_PREFIX}${sessionId}_${i}`);
         const { L: chL, R: chR } = await deserializeStemChannels(blob as Blob, s);
         const resL = new Float32Array(chL);

@@ -105,6 +105,14 @@ export function SettingsPanel({ api, language, onClose }: SettingsPanelProps) {
           <option value={8}>8</option>
         </select>
 
+        <label htmlFor="as-pitch-range">{i.pitchRange}</label>
+        <select id="as-pitch-range" value={settings.pitchRange}
+          onChange={e => update("pitchRange", e.target.value)}>
+          <option value="all">{i.pitchRangeAll}</option>
+          <option value="cut_bass">{i.pitchRangeCutBass}</option>
+          <option value="melody">{i.pitchRangeMelody}</option>
+        </select>
+
         <label>{i.minAmplitude}</label>
         <input
           type="number"
@@ -124,6 +132,12 @@ export function SettingsPanel({ api, language, onClose }: SettingsPanelProps) {
           <option value="piano_transcription">{i.detectorPianoTranscription}</option>
         </select>
       </div>
+
+      <label className="audio-score-settings-checkbox-label">
+        <input type="checkbox" checked={settings.aiChords === true}
+          onChange={e => update("aiChords", e.target.checked)} />
+        {i.aiChords}
+      </label>
 
       <div className="audio-score-settings-actions">
         <button type="button" className="audio-score-btn" onClick={handleReset}>

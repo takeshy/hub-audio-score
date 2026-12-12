@@ -1,6 +1,6 @@
 --- a/main.js
 +++ b/main.js
-@@ -22977,7 +22977,7 @@
+@@ -36583,7 +36583,7 @@
  
  // src/host.ts
  function adaptPluginAPI(input) {
@@ -9,7 +9,7 @@
    const api = input;
    const files = api.workspaceFiles;
    if (!files) throw new Error("Audio Score requires kiokuflow-desktop 0.8.1 or newer.");
-@@ -23005,7 +23005,7 @@
+@@ -36621,7 +36621,7 @@
    return bytes.buffer;
  }
  async function readPluginBinary(api, path) {
@@ -18,12 +18,15 @@
      if (path.startsWith("new:") && api.drive.readFile) {
        const content = await api.drive.readFile(path);
        return decodeWorkspaceContent(content.startsWith("data:") ? content : `data:;base64,${content}`);
-@@ -23017,7 +23017,7 @@
+@@ -36633,9 +36633,9 @@
    if (!api.drive.readFile) throw new Error("Workspace file reading is unavailable.");
    return decodeWorkspaceContent(await api.drive.readFile(path));
  }
 -var audioScoreMainViewLocation = false ? "sidebar" : "main";
 +var audioScoreMainViewLocation = true ? "sidebar" : "main";
- 
- // src/ui/ScorePanel.tsx
- var DEFAULT_ANALYSIS_STEM = "piano";
+ function hostAllowsAI() {
+-  if (true) return true;
++  if (false) return true;
+   try {
+     return localStorage.getItem("llm-hub:aiEnabled") !== "false";
+   } catch {

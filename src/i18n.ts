@@ -1,6 +1,10 @@
 export interface Translations {
   pluginName: string;
   settingsTitle: string;
+  aiChords: string;
+  textExport: string;
+  saved: string;
+  abort: string;
   // Score panel
   loadFile: string;
   loadFromDrive: string;
@@ -80,6 +84,10 @@ export interface Translations {
 const en: Translations = {
   pluginName: "Audio Score",
   settingsTitle: "Audio Score Settings",
+  aiChords: "Send score text to the host AI for chord analysis (may incur charges)",
+  textExport: "Text",
+  saved: "Saved",
+  abort: "Cancel",
   loadFile: "Load Audio File",
   loadFromDrive: "Load from Drive",
   orDragDrop: "or drag & drop an audio file",
@@ -111,7 +119,7 @@ const en: Translations = {
   beatsPerMeasure: "Beats per Measure",
   beatUnit: "Beat Unit",
   bpmOverride: "BPM Override",
-  bpmOverrideHint: "0 = auto-detect",
+  bpmOverrideHint: "0 = auto-detect, 4–300 BPM",
   pitchRange: "Pitch Range",
   pitchRangeAll: "All (full range)",
   pitchRangeCutBass: "Cut Bass (C3+)",
@@ -149,6 +157,10 @@ const en: Translations = {
 const ja: Translations = {
   pluginName: "Audio Score",
   settingsTitle: "Audio Score 設定",
+  aiChords: "コード分析のため楽譜テキストをホストのAIに送信する（料金が発生する場合があります）",
+  textExport: "テキスト",
+  saved: "保存しました",
+  abort: "中止",
   loadFile: "音声ファイルを読み込む",
   loadFromDrive: "Drive から読み込む",
   orDragDrop: "または音声ファイルをドラッグ＆ドロップ",
@@ -180,7 +192,7 @@ const ja: Translations = {
   beatsPerMeasure: "拍子（分子）",
   beatUnit: "拍子（分母）",
   bpmOverride: "BPM 指定",
-  bpmOverrideHint: "0 = 自動検出",
+  bpmOverrideHint: "0 = 自動検出、4〜300 BPM",
   pitchRange: "音域フィルタ",
   pitchRangeAll: "全帯域",
   pitchRangeCutBass: "低音カット (C3以上)",

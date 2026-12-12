@@ -3,7 +3,8 @@
  * TensorFlow.js is loaded dynamically from CDN to avoid bundling.
  */
 
-import { BasicPitch, noteFramesToTime, outputToNotesPoly, addPitchBendsToNoteEvents } from "@spotify/basic-pitch";
+import type * as TF from "@tensorflow/tfjs";
+import { BasicPitch, noteFramesToTime, outputToNotesPoly } from "@spotify/basic-pitch";
 import { DetectedNote } from "../types";
 import { midiToNoteName, midiToFrequency } from "./musicTheory";
 
@@ -30,8 +31,8 @@ function loadScript(src: string): Promise<void> {
  * then use WebGL (GPU) or CPU.
  */
 function ensureTfLoaded(): Promise<void> {
-  if ((globalThis as any).tf?.ready) return Promise.resolve();
   if (tfLoadPromise) return tfLoadPromise;
+  if ((globalThis as any).tf?.ready) return (globalThis as any).tf.ready();
   tfLoadPromise = (async () => {
     await loadScript(TF_CDN);
     const tf = (globalThis as any).tf;
@@ -89,8 +90,11 @@ export async function detectPitchBasicPitch(
   onsetThreshold: number = 0.5,
   frameThreshold: number = 0.3,
   minNoteLength: number = 5,
+  signal?: AbortSignal,
 ): Promise<DetectedNote[]> {
+  signal?.throwIfAborted();
   await ensureTfLoaded();
+  signal?.throwIfAborted();
 
   if (!cachedModel) {
     const loading = new BasicPitch(MODEL_URL);
@@ -98,17 +102,11 @@ export async function detectPitchBasicPitch(
     void loading.model.catch(() => {
       if (cachedModel === loading) cachedModel = null;
     });
-    // Yield to the event loop between frames to keep the UI responsive.
-    const orig = cachedModel.evaluateSingleFrame.bind(cachedModel);
-    (cachedModel as any).evaluateSingleFrame = async function (...args: any[]) {
-      const result = await orig(...args);
-      await new Promise<void>((r) => setTimeout(r, 0));
-      return result;
-    };
   }
 
   const model = cachedModel;
-  await model.model;
+  const graph = await model.model;
+  signal?.throwIfAborted();
   // basic-pitch requires 22050 Hz mono; resample if needed
   const mono = await resampleToMono(audioBuffer);
 
@@ -122,25 +120,13 @@ export async function detectPitchBasicPitch(
 
     const frames: number[][] = [];
     const onsets: number[][] = [];
-    const contours: number[][] = [];
+    await evaluateFrames(model, graph, chunk, frames, onsets, fraction => {
+      onProgress?.((seg + fraction) / numSegments * 100);
+    }, signal);
 
-    await model.evaluateModel(
-      chunk,
-      (f: number[][], o: number[][], c: number[][]) => {
-        frames.push(...f);
-        onsets.push(...o);
-        contours.push(...c);
-      },
-      (percent: number) => {
-        onProgress?.((seg + percent) / numSegments * 100);
-      },
-    );
-
-    const notesPoly = addPitchBendsToNoteEvents(
-      contours,
-      outputToNotesPoly(frames, onsets, onsetThreshold, frameThreshold, minNoteLength),
-    );
-
+    signal?.throwIfAborted();
+    if (frames.length <= minNoteLength) continue;
+    const notesPoly = outputToNotesPoly(frames, onsets, onsetThreshold, frameThreshold, minNoteLength);
     for (const n of noteFramesToTime(notesPoly)) notes.push({
       midi: n.pitchMidi,
       name: midiToNoteName(n.pitchMidi),
@@ -152,5 +138,42 @@ export async function detectPitchBasicPitch(
       amplitude: n.amplitude,
     });
   }
+  onProgress?.(100);
   return notes;
+}
+
+// Match @spotify/basic-pitch 1.0.1 framing. Its asynchronous evaluateModel
+// retains intermediate tensors. Keep each synchronous graph execution in a
+// separate tidy scope, never spanning an await or another plugin's TF work.
+async function evaluateFrames(
+  model: BasicPitch, graph: TF.GraphModel, samples: Float32Array,
+  frames: number[][], onsets: number[][], progress: (fraction: number) => void,
+  signal?: AbortSignal,
+) {
+  const tf = (globalThis as typeof globalThis & { tf: typeof TF }).tf;
+  const windowSize = 2 * TARGET_SR - 256;
+  const overlap = 30 * 256;
+  const hop = windowSize - overlap;
+  const count = Math.floor(samples.length * Math.floor(TARGET_SR / 256) / TARGET_SR);
+  const padded = new Float32Array(samples.length + overlap / 2 + windowSize);
+  padded.set(samples, overlap / 2);
+  for (let start = 0; frames.length < count; start += hop) {
+    signal?.throwIfAborted();
+    const result = tf.tidy(() => {
+      const input = tf.tensor3d(padded.subarray(start, start + windowSize), [1, windowSize, 1]);
+      const outputs = graph.execute(input, ["Identity_1", "Identity_2"]) as TF.Tensor3D[];
+      return outputs.map(output => model.unwrapOutput(output));
+    });
+    try {
+      const [f, o] = await Promise.all(result.map(tensor => tensor.array()));
+      const take = Math.min(count - frames.length, f.length);
+      if (!take) throw new Error("No frames returned by Basic Pitch");
+      frames.push(...f.slice(0, take));
+      onsets.push(...o.slice(0, take));
+    } finally {
+      tf.dispose(result);
+    }
+    progress(frames.length / count);
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+  }
 }

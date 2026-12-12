@@ -18,6 +18,16 @@ export function adaptPluginAPI<T>(input: T): T {
   if (!files) throw new Error("Audio Score requires kiokuflow-desktop 0.8.1 or newer.");
   return Object.assign(api, {
     drive: {
+      // inventory() hashes the whole workspace. Only probe the target name.
+      async exists(path: string) {
+        try {
+          await files.read(path);
+          return true;
+        } catch (error) {
+          if (error instanceof Error && error.message === "Workspace file not found: " + path) return false;
+          throw error;
+        }
+      },
       readFile(path: string) { return files.read(path); },
       async createFile(name: string, content: string | ArrayBuffer) {
         await files.create(name, content);
@@ -52,3 +62,13 @@ export async function readPluginBinary(api: { drive: { readFile?(path: string): 
 }
 
 export const audioScoreMainViewLocation: "sidebar" | "main" = __KIOKUFLOW_DESKTOP__ ? "sidebar" : "main";
+
+/** Desktop currently exposes the model callback even when AI is disabled. */
+export function hostAllowsAI(): boolean {
+  if (!__KIOKUFLOW_DESKTOP__) return true;
+  try {
+    return localStorage.getItem("llm-hub:aiEnabled") !== "false";
+  } catch {
+    return false;
+  }
+}

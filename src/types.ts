@@ -10,6 +10,9 @@ export interface DetectedNote {
   midi: number;
   /** MIDI channel for imported notes (0–15). */
   channel?: number;
+  /** Continuations are displayed in later bars, without a new attack. */
+  continuation?: boolean;
+  tieToNext?: boolean;
   /** Note name (e.g. "C4", "F#5") */
   name: string;
   /** Start time in seconds */
@@ -47,6 +50,10 @@ export const DURATION_BEATS: Record<DurationType, number> = {
 
 /** A measure containing notes */
 export interface Measure {
+  /** Optional explicit timeline for tempo and meter changes. */
+  startTime?: number;
+  endTime?: number;
+  beatUnit?: number;
   /** Measure number (1-based) */
   number: number;
   /** Notes in this measure */
@@ -77,6 +84,8 @@ export interface ChordAnnotation {
 
 /** Complete score data */
 export interface ScoreData {
+  /** Read-only MIDI imports retain the original events for lossless export. */
+  readonly sourceMidi?: Uint8Array;
   /** Detected BPM */
   bpm: number;
   /** Beats per measure (time signature numerator) */
@@ -111,6 +120,8 @@ export const PITCH_RANGES: Record<PitchRange, { min: number; max: number }> = {
 
 /** Analysis settings */
 export interface AnalysisSettings {
+  /** Send the score to the host model only with explicit consent. */
+  aiChords: boolean;
   /** Onset detection threshold (0-1) */
   onsetThreshold: number;
   /** Frame activation threshold (0-1) */
@@ -133,6 +144,7 @@ export interface AnalysisSettings {
 
 /** Default analysis settings */
 export const DEFAULT_SETTINGS: AnalysisSettings = {
+  aiChords: false,
   onsetThreshold: 0.5,
   frameThreshold: 0.3,
   minNoteDuration: 0.03,

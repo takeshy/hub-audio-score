@@ -3,6 +3,7 @@
  */
 
 import { ScoreData, ChordAnnotation } from "../types";
+import { validAnnotation } from "./scoreParser";
 import { scoreToText } from "../ui/ScoreRenderer";
 
 export type { ChordAnnotation };
@@ -49,14 +50,7 @@ Example output:
     if (!jsonMatch) return [];
     const parsed = JSON.parse(jsonMatch[0]);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item: unknown) =>
-        item &&
-        typeof item === "object" &&
-        typeof (item as ChordAnnotation).measureNumber === "number" &&
-        typeof (item as ChordAnnotation).beatIndex === "number" &&
-        typeof (item as ChordAnnotation).chordName === "string",
-    ) as ChordAnnotation[];
+    return parsed.filter(validAnnotation);
   } catch {
     return [];
   }

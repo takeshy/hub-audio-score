@@ -17,7 +17,7 @@ The Obsidian plugin is maintained in [obsidian-audio-score](https://github.com/t
 - **Score playback** — play back detected notes via Web Audio API; click any measure to start from there; current measure is highlighted during playback
 - **MIDI import** — open `.mid` / `.midi` files via file picker, drag & drop, or Drive to display as sheet music
 - **Export** — MIDI (save to Drive or download), PDF, plain text score, stem WAV download
-- **AI chord analysis** — automatic chord detection via Gemini after analysis (optional)
+- **AI chord analysis** — opt in to send score text to the host AI after analysis
 - **Bilingual UI** — English and Japanese
 
 ## Installation
@@ -46,15 +46,17 @@ Both hosts use the same GitHub Release. kiokuflow loads `main.js`. kiokuflow-des
 
 ![Source separation](docs/images/separated.png)
 
-5. Select a detection model and click **Analyze**
+5. Select a detection model and click **Analyze**. Use **Cancel** to stop analysis or separation. Changing the source also cancels the current job.
 
 ![Analyzing](docs/images/analyzing.png)
 
-6. The score is displayed — play back, export PDF, or click a measure to start playback from there. Chord annotations are automatically added if Gemini is available
+6. Play the score, click a measure to start there, or export PDF or text. The score appears in the sidebar when the main view is unavailable. Each nonempty analysis saves a new `.audioscore` file. If the name is taken, a number is appended.
+
+   AI chord analysis is off by default. Enabling it in Audio Score settings sends the transcribed score text to the host model after analysis. The host may charge for this request. The audio stays local. Desktop also respects **Use AI features**.
 
 ![Analysis result](docs/images/analyzed.png)
 
-7. Click **MIDI** to export — choose **Save to Drive** or **Download**
+7. Click **MIDI** to save a new file to Drive (the active Workspace on Desktop) or download it. Imported MIDI is exported as an exact copy with a `_copy` suffix. The score viewer uses tempo and meter changes and shows ties across measures. Playback uses a synthesized tone. Original instruments, controllers and tracks are preserved in the copy.
 
 ![MIDI export](docs/images/midi.png)
 
@@ -111,7 +113,8 @@ src/
 | Min Note Duration | 0.03s | Filter out notes shorter than this |
 | Beats Per Measure | 4 | Time signature numerator |
 | Beat Unit | 4 | Time signature denominator |
-| BPM Override | 0 | Force BPM (0 = auto-detect) |
+| BPM Override | 0 | 4–300 BPM, or 0 for automatic detection |
+| AI chord analysis | Off | Send score text to the configured host model |
 | Pitch Range | All | all / cut bass (C3+) / melody only (C4-C7) |
 | Min Amplitude | 0 | Amplitude threshold (0 = off) |
 | Source Separation | Off | Enable Demucs stem isolation |

@@ -10,18 +10,18 @@ import { detectPitchBasicPitch } from "../core/basicPitchDetector";
 import { separateAll, STEM_NAMES, DEFAULT_NUM_WORKERS } from "../core/demucsService";
 import { buildScoreFromNotes } from "../core/noteSegmenter";
 import { t } from "../i18n";
-import { saveTemporary } from "../storage/idb";
-import { playScore, PlaybackHandle } from "../core/player";
+import { createOutput, unchangedOutput, type OutputDrive } from "../storage/output";
+import { MainView } from "./MainView";
+import { scoreToText } from "./ScoreRenderer";
 import type { ChordAnnotation } from "../core/aiService";
 import { analyzeChords } from "../core/aiService";
-import { getState, setState, useStore } from "../store";
+import { setState, useStore, usePlayback } from "../store";
 import { parseScoreJson } from "../core/scoreParser";
-import { readPluginBinary, decodeWorkspaceContent } from "../host";
+import { readPluginBinary, decodeWorkspaceContent, hostAllowsAI } from "../host";
 
 interface PluginAPI {
   language?: string;
-  drive: {
-    createFile(name: string, content: string | ArrayBuffer): Promise<{ id: string; name: string }>;
+  drive: OutputDrive & {
     updateFile(fileId: string, content: string | ArrayBuffer): Promise<void>;
     readFile?(fileId: string): Promise<string>;
   };
@@ -29,7 +29,7 @@ interface PluginAPI {
     get(key: string): Promise<unknown>;
     set(key: string, value: unknown): Promise<void>;
   };
-  gemini: {
+  gemini?: {
     chat(
       messages: Array<{ role: string; content: string }>,
       options?: { model?: string; systemPrompt?: string },
@@ -106,10 +106,14 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
   const [score, setScore] = React.useState<ScoreData | null>(null);
   const [error, setError] = React.useState<string>("");
   const fileName = activeFileName ?? "";
-  const analysisRevision = React.useRef(0);
-  React.useLayoutEffect(() => {
-    return () => { analysisRevision.current++; };
-  }, []);
+  const job = React.useRef<AbortController | null>(null);
+  React.useLayoutEffect(() => () => job.current?.abort(), []);
+  function beginJob() {
+    job.current?.abort();
+    job.current = new AbortController();
+    return job.current.signal;
+  }
+  const aiConsent = React.useRef(false);
   const [settings, setSettings] = React.useState<AnalysisSettings>(DEFAULT_SETTINGS);
   const [bpmInput, setBpmInput] = React.useState("");
 
@@ -123,7 +127,6 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
 
   const [hasDecodedAudio, setHasDecodedAudio] = React.useState(false);
 
-  const playbackRef = React.useRef<PlaybackHandle | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
 
   // Raw decoded audio (always the original file audio)
@@ -141,23 +144,25 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
   const stemPlaybackRef = React.useRef<{ ctx: AudioContext; src: AudioBufferSourceNode } | null>(null);
   const [stemPlaying, setStemPlaying] = React.useState(false);
 
-  /** Save score to Drive (createFile with dedup updates existing file). */
-  const saveScoreToDrive = React.useCallback(async (data: ScoreData) => {
-    const baseName = fileName ? fileName.replace(/\.[^.]+$/, "") : "score";
-    const stemSuffix = demucsStem ? `_${demucsStem}` : "";
-    const json = JSON.stringify(data);
-    saveTemporary(`${baseName}${stemSuffix}.json`, json).catch(() => {});
-    return api.drive.createFile(`${baseName}${stemSuffix}.audioscore`, json);
-  }, [fileName, demucsStem, api.drive]);
-
   // Load settings on mount
   React.useEffect(() => {
     let cancelled = false;
-    const reload = () => api.storage.get("analysisSettings").then((saved) => {
-      if (!cancelled && saved && typeof saved === "object") {
-        setSettings({ ...DEFAULT_SETTINGS, ...(saved as Partial<AnalysisSettings>) });
+    let version = 0;
+    const reload = async () => {
+      const request = ++version;
+      aiConsent.current = false;
+      try {
+        const saved = await api.storage.get("analysisSettings");
+        if (version !== request) return;
+        if (!cancelled && saved && typeof saved === "object") {
+          const next = { ...DEFAULT_SETTINGS, ...(saved as Partial<AnalysisSettings>) };
+          aiConsent.current = next.aiChords === true;
+          setSettings(next);
+        }
+      } catch (err) {
+        if (!cancelled) console.warn("[Audio Score] Settings unavailable", err);
       }
-    });
+    };
     void reload();
     window.addEventListener("audio-score-settings-saved", reload);
     return () => {
@@ -220,18 +225,6 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
     return () => { cancelled = true; };
   }, [localFile, activeFileId, activeFileName, fileName, api]);
 
-  // Stop playback when score changes or on unmount
-  React.useEffect(() => {
-    return () => {
-      if (playbackRef.current) {
-        const handle = playbackRef.current;
-        handle.stop();
-        playbackRef.current = null;
-        if (getState().playbackHandle === handle) setState({ playbackHandle: null });
-      }
-    };
-  }, [score]);
-
   // Stop stem playback when stem selection changes
   React.useEffect(() => {
     return () => {
@@ -246,13 +239,14 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
 
   // Sync score, chordAnnotations, and fileName to shared store for main view
   React.useEffect(() => {
-    setState({ score, chordAnnotations, fileName, sidebarFileId });
-  }, [score, chordAnnotations, fileName, sidebarFileId]);
+    setState({ score, chordAnnotations, fileName, sidebarFileId, scoreSource: activeFileId });
+  }, [score, chordAnnotations, fileName, sidebarFileId, activeFileId]);
   React.useEffect(() => () => {
-    setState({ score: null, chordAnnotations: [], fileName: "", sidebarFileId: undefined });
+    setState({ score: null, chordAnnotations: [], fileName: "", sidebarFileId: undefined, scoreSource: undefined });
   }, []);
 
-  const { playbackHandle } = useStore();
+  const { sidebarViewers } = useStore();
+  const { playbackHandle, handlePlayStop } = usePlayback(score, activeFileId);
 
   const progressLabel = (p: AnalysisProgress): string => {
     const labels: Record<AnalysisProgress["stage"], string> = {
@@ -272,13 +266,15 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
    * Ensure audio is decoded. For Drive files, fetch and decode on demand.
    * Returns the AudioBuffer or null on failure.
    */
-  const ensureAudioDecoded = React.useCallback(async (): Promise<AudioBuffer | null> => {
+  const ensureAudioDecoded = React.useCallback(async (signal: AbortSignal): Promise<AudioBuffer | null> => {
     if (audioRef.current) return audioRef.current;
     if (!activeFileId || !activeFileName) return null;
     const buf = await readPluginBinary(api, activeFileId);
+    signal.throwIfAborted();
     const audioCtx = new AudioContext();
     try {
       const audioBuffer = await audioCtx.decodeAudioData(buf);
+      signal.throwIfAborted();
       audioRef.current = audioBuffer;
       setHasDecodedAudio(true);
       return audioBuffer;
@@ -292,17 +288,21 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
    * Uses the Demucs-separated buffer if available, otherwise the raw audio.
    */
   const runAnalysis = React.useCallback(async () => {
-    const revision = ++analysisRevision.current;
-    const isCurrent = () => analysisRevision.current === revision;
+    const signal = beginJob();
     setPhase("analyzing");
     setAiError("");
+    setAiMessage("");
     setError("");
     setScore(null);
 
     try {
+      const bpmOverride = bpmInput ? Number(bpmInput) : settings.bpmOverride;
+      if (!Number.isFinite(bpmOverride) || (bpmOverride !== 0 && bpmOverride < 4) || bpmOverride > 300) {
+        throw new Error(i.bpmOverrideHint);
+      }
       setProgress({ stage: "decoding", percent: 0 });
-      const decoded = await ensureAudioDecoded();
-      if (!isCurrent()) return;
+      const decoded = await ensureAudioDecoded(signal);
+      if (signal.aborted) return;
       if (!decoded) { setPhase("error"); setError(i.errorNoAudio); return; }
       const analysisBuffer = demucsBufferRef.current ?? decoded;
       let notes;
@@ -313,6 +313,7 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
           analysisBuffer,
           (assetName) => api.assets.fetch(assetName),
           (pct) => setProgress({ stage: "pitch", percent: 10 + pct * 0.75 }),
+          undefined, signal,
         );
       } else {
         setProgress({ stage: "loading_model", percent: 10 });
@@ -321,15 +322,15 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
           (pct) => setProgress({ stage: "pitch", percent: 10 + pct * 0.75 }),
           settings.onsetThreshold,
           settings.frameThreshold,
+          undefined, signal,
         );
       }
 
+      signal.throwIfAborted();
       setProgress({ stage: "quantizing", percent: 85 });
       await new Promise((r) => setTimeout(r, 0));
 
-      if (!isCurrent()) return;
-      const bpmOverride = bpmInput ? Number(bpmInput) : settings.bpmOverride;
-      if (!Number.isFinite(bpmOverride) || bpmOverride < 0 || bpmOverride > 300) throw new Error(i.bpmOverride);
+      if (signal.aborted) return;
       const scoreData = buildScoreFromNotes(notes, { ...settings, bpmOverride });
 
       setProgress({ stage: "done", percent: 100 });
@@ -337,33 +338,40 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
       setScoreStem(demucsStem);
       setChordAnnotations([]);
 
-      // Save immediately so file appears in FileTree
+      setPhase("done");
+      if (!scoreData.measures.length) return;
+      const base = fileName.replace(/\.[^.]+$/, "") || "score";
+      const name = base + (demucsStem ? "_" + demucsStem : "") + ".audioscore";
+      const json = JSON.stringify(scoreData);
       let saved;
       try {
-        saved = await saveScoreToDrive(scoreData);
+        saved = await createOutput(api.drive, name, json, signal);
+        if (!signal.aborted) setAiMessage(i.saved + " · " + saved.name);
       } catch (err) {
-        if (isCurrent()) setAiError(`${i.exportError}: ${String(err)}`);
+        if (!signal.aborted) setAiError(i.exportError + " · " + String(err));
       }
-      if (!isCurrent()) return;
-      setPhase("done");
-      const totalN = scoreData.measures.reduce((s, m) => s + m.notes.length, 0);
-      if (api.gemini && totalN > 0) {
-        const savedId = saved?.id;
-        analyzeChords(api.gemini, scoreData).then(async (chords) => {
-          if (!isCurrent() || chords.length === 0) return;
-          setChordAnnotations(chords);
-          if (savedId) {
-            await api.drive.updateFile(savedId, JSON.stringify({ ...scoreData, chordAnnotations: chords }));
-          }
-        }).catch(err => { if (isCurrent()) setAiError(String(err)); });
+      if (signal.aborted || !api.gemini || settings.aiChords !== true ||
+          !aiConsent.current || !hostAllowsAI()) return;
+
+      try {
+        const chords = await analyzeChords(api.gemini, scoreData);
+        if (signal.aborted || !aiConsent.current || !chords.length) return;
+        setChordAnnotations(chords);
+        // A user may have edited the newly created score while the AI ran.
+        const id = saved && await unchangedOutput(api.drive, saved, json);
+        if (id && !signal.aborted && aiConsent.current) {
+          await api.drive.updateFile(id, JSON.stringify({ ...scoreData, chordAnnotations: chords }));
+        }
+      } catch (err) {
+        if (!signal.aborted) setAiError(String(err));
       }
     } catch (err) {
-      if (!isCurrent()) return;
+      if (signal.aborted) return;
       const msg = err instanceof Error ? err.message : String(err);
       setError(`${i.errorAnalysis}: ${msg}`);
       setPhase("error");
     }
-  }, [settings, bpmInput, i, api, demucsStem, saveScoreToDrive, ensureAudioDecoded]);
+  }, [settings, bpmInput, i, api, demucsStem, ensureAudioDecoded]);
 
   /**
    * Run Demucs separateAll to get all 6 stems at once.
@@ -371,6 +379,7 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
    */
   const handleDemucsRun = React.useCallback(async () => {
     if (demucsRunning) return;
+    const signal = beginJob();
     setDemucsRunning(true);
     setDemucsProgress(0);
     setDemucsError("");
@@ -380,19 +389,21 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
     setDemucsStem(null);
 
     try {
-      const decoded = await ensureAudioDecoded();
+      const decoded = await ensureAudioDecoded(signal);
       if (!decoded) { setDemucsRunning(false); setDemucsError(i.errorNoAudio); return; }
       const all = await separateAll(
         decoded,
         (assetName) => api.assets.fetch(assetName),
         (p) => {
+          if (signal.aborted) return;
           if (p.stage === "downloading_wasm")       setDemucsProgress(p.percent * 0.1);
           else if (p.stage === "downloading_model") setDemucsProgress(10 + p.percent * 0.3);
           else if (p.stage === "initializing")      setDemucsProgress(40 + p.percent * 0.1);
           else                                      setDemucsProgress(50 + p.percent * 0.5);
         },
-        demucsWorkers,
+        demucsWorkers, signal,
       );
+      signal.throwIfAborted();
       for (const [name, buf] of Object.entries(all)) {
         stemBuffers.current.set(name as StemName, buf);
       }
@@ -403,10 +414,12 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
         setSettings((prev) => ({ ...prev, detectorType: "piano_transcription" as any }));
       }
     } catch (err) {
-      setDemucsError(err instanceof Error ? err.message : String(err));
+      if (!signal.aborted) setDemucsError(err instanceof Error ? err.message : String(err));
     } finally {
-      setDemucsRunning(false);
-      setDemucsProgress(0);
+      if (job.current?.signal === signal) {
+        setDemucsRunning(false);
+        setDemucsProgress(0);
+      }
     }
   }, [demucsRunning, api.assets, demucsWorkers, ensureAudioDecoded, i]);
 
@@ -433,39 +446,16 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
     e.stopPropagation();
   }, []);
 
-  /**
-   * Toggle score playback.
-   */
-  const handlePlayStop = React.useCallback(() => {
-    if (playbackHandle) {
-      playbackHandle.stop();
-      setState({ playbackHandle: null });
-      return;
-    }
-
-    if (!score) return;
-
-    const handle = playScore(score);
-    playbackRef.current = handle;
-    setState({ playbackHandle: handle });
-
-    handle.finished.then(() => {
-      if (playbackRef.current !== handle) return;
-      playbackRef.current = null;
-      if (getState().playbackHandle === handle) setState({ playbackHandle: null });
-    });
-  }, [playbackHandle, score]);
-
   // AI helper: show success message for 3 seconds
   const showAiSuccess = React.useCallback((msg: string) => {
     setAiMessage(msg);
     setTimeout(() => setAiMessage(""), 3000);
   }, []);
 
-  // AI helper: show error message
+  // Export errors
   const showAiError = React.useCallback((err: unknown) => {
     const msg = err instanceof Error ? err.message : String(err);
-    setAiError(`${i.aiError}: ${msg}`);
+    setAiError(`${i.exportError}: ${msg}`);
     setTimeout(() => setAiError(""), 5000);
   }, [i]);
 
@@ -476,7 +466,7 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
     const midiData: Uint8Array = exportScoreToMidi(score);
     const baseName = fileName ? fileName.replace(/\.[^.]+$/, "") : "score";
     const stemSuffix = scoreStem ? `_${scoreStem}` : "";
-    return { midiData, name: `${baseName}${stemSuffix}.mid` };
+    return { midiData, name: baseName + stemSuffix + (score.sourceMidi ? "_copy" : "") + ".mid" };
   }, [score, fileName, scoreStem]);
 
   /** Download MIDI as file. */
@@ -499,8 +489,8 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
       if (!result) return;
       showAiSuccess(i.midiSaving);
       const buf = result.midiData.buffer.slice(result.midiData.byteOffset, result.midiData.byteOffset + result.midiData.byteLength) as ArrayBuffer;
-      await api.drive.createFile(result.name, buf);
-      showAiSuccess(i.midiExportSuccess);
+      const saved = await createOutput(api.drive, result.name, buf);
+      showAiSuccess(i.midiExportSuccess + " · " + saved.name);
     } catch (err) { showAiError(err); }
   }, [buildMidi, api.drive, i, showAiSuccess, showAiError]);
 
@@ -546,7 +536,7 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
 
   // Count total notes
   const totalNotes = score
-    ? score.measures.reduce((sum, m) => sum + m.notes.filter(n => n.midi >= 0).length, 0)
+    ? score.measures.reduce((sum, m) => sum + m.notes.filter(n => n.midi >= 0 && !n.continuation).length, 0)
     : 0;
 
   // Whether we have an audio source to work with
@@ -664,6 +654,7 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
                         <button
                           key={stem}
                           className={`audio-score-stem-btn${demucsStem === stem ? " is-selected" : ""}`}
+                          disabled={phase === "analyzing"}
                           onClick={() => {
                             setDemucsStem(stem);
                             demucsBufferRef.current = stemBuffers.current.get(stem) ?? null;
@@ -723,6 +714,14 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
           </div>
         )}
 
+        {(phase === "analyzing" || demucsRunning) && (
+          <button className="audio-score-btn" onClick={() => {
+            job.current?.abort();
+            setDemucsRunning(false);
+            if (phase === "analyzing") setPhase(hasDecodedAudio ? "loaded" : "idle");
+          }}>{i.abort}</button>
+        )}
+
         {/* Progress */}
         {phase === "analyzing" && progress && (
           <div className="audio-score-progress">
@@ -774,14 +773,26 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
             {totalNotes > 0 && (
               <>
                 <div className="audio-score-actions">
-                  <button className="audio-score-btn" onClick={handlePlayStop}>
-                    {playbackHandle ? i.stop : i.play}
-                  </button>
+                  {sidebarViewers > 0 && (
+                    <button className="audio-score-btn" onClick={handlePlayStop}>
+                      {playbackHandle ? i.stop : i.play}
+                    </button>
+                  )}
+                  <button className="audio-score-btn" onClick={() => {
+                    const base = fileName.replace(/\.[^.]+$/, "") || "score";
+                    downloadBlob(new Blob([scoreToText(score)], { type: "text/plain;charset=utf-8" }),
+                      base + (scoreStem ? "_" + scoreStem : "") + ".txt");
+                  }}>{i.textExport}</button>
                   <button className="audio-score-btn" onClick={() => setShowMidiModal(true)}>
                     {i.midiExport}
                   </button>
                 </div>
                 {aiMessage && <div className="audio-score-ai-msg">{aiMessage}</div>}
+                {sidebarViewers === 0 && (
+                  <div className="audio-score-preview">
+                    <MainView api={api} language={language ?? api.language} inline />
+                  </div>
+                )}
               </>
             )}
 
