@@ -6,6 +6,8 @@ A shared [kiokuflow](https://github.com/takeshy/kiokuflow) and kiokuflow-desktop
 
 The Obsidian plugin is maintained in [obsidian-audio-score](https://github.com/takeshy/obsidian-audio-score).
 
+![Morning.mid on a grand staff with chord names and measure 2 highlighted](docs/images/score.png)
+
 ## Features
 
 - **Two pitch detection models**
@@ -31,39 +33,39 @@ Both hosts use the same GitHub Release. kiokuflow loads `main.js`. kiokuflow-des
 
 ## Usage
 
-1. Open the Audio Score panel in the kiokuflow sidebar. When a non-audio file is selected, only the **Load Audio File** button is shown
+1. Open **Plugins → Audio Score**. In the right sidebar, choose **Load Audio File** or drop an audio or MIDI file into the dashed box.
 
-![Initial panel](docs/images/before_open.png)
+![Load Audio File button and drop area](docs/images/before_open.png)
 
-2. Select an audio file in Drive — the source card with BPM override, source separation, and analysis model appears automatically
+2. Select an audio file in Drive to show the tempo, source separation and model controls in the sidebar.
 
-![Audio file selected](docs/images/after_open.png)
+![Tempo, source separation, transcription options and model selection for Morning.wav](docs/images/after_open.png)
 
-3. You can also open an audio file directly to see the audio player alongside the source card
+3. Open the audio file to listen to the original recording in the player alongside the controls.
 
-![Audio file opened](docs/images/opened.png)
+![KiokuFlow audio player with the analysis panel in the right sidebar](docs/images/opened.png)
 
-4. Optionally run source separation to isolate stems (piano, vocals, etc.). When the piano stem is selected, Piano Transcription is auto-selected as the analysis model. Download separated WAV files for later transcription or MIDI export
+4. To transcribe one instrument, run **Source Separation**. Selecting **Piano** switches the model to **Piano Transcription**. You can download each stem as a WAV file.
 
-![Source separation](docs/images/separated.png)
+![Piano stem selected with the Piano Transcription model](docs/images/separated.png)
 
-5. Select a detection model and click **Analyze**. Use **Cancel** to stop analysis or separation. Changing the source also cancels the current job.
+5. Select a model and click **Analyze**. This example uses **Basic Pitch** on the original recording. Use **Cancel** to stop analysis or separation. Changing the source also cancels the current job.
 
-![Analyzing](docs/images/analyzing.png)
+![Pitch detection progress and Cancel button in Basic Pitch](docs/images/analyzing.png)
 
-6. Play the score, click a measure to start there, or export PDF or text. The score appears in the sidebar when the main view is unavailable. Each nonempty analysis saves a new `.audioscore` file. If the name is taken, a number is appended.
+6. When Audio Score detects notes, it saves a new `.audioscore` file and adds a number if the name is taken. Open the saved file to see the score in the main view as shown below. If the main view is unavailable, the score appears in the sidebar. Choose **Play** to start at the beginning or click a measure to start there. You can also export PDF or text.
 
    AI chord analysis is off by default. Enabling it in Audio Score settings sends the transcribed score text to the host model after analysis. The host may charge for this request. The audio stays local. Desktop also respects **Use AI features**.
 
-![Analysis result](docs/images/analyzed.png)
+![Playing the score transcribed from Morning.wav with the current measure highlighted](docs/images/analyzed.png)
 
 7. Click **MIDI** to save a new file to Drive (the active Workspace on Desktop) or download it. Imported MIDI is exported as an exact copy with a `_copy` suffix. The score viewer uses tempo and meter changes and shows ties across measures. Playback uses piano samples. Original instruments, controllers and tracks are preserved in the copy.
 
-![MIDI export](docs/images/midi.png)
+![MIDI export dialog with Save to Drive and Download buttons](docs/images/midi.png)
 
 8. Open the exported MIDI in [MuseScore Studio](https://musescore.org/) for beautifully engraved notation and high-quality piano playback. Audio Score is designed to be used together with MuseScore Studio for the best results
 
-![MuseScore Studio](docs/images/muse_score_studio.png)
+![A different MIDI file open in MuseScore Studio](docs/images/muse_score_studio.png)
 
 ### Separation and transcription options
 

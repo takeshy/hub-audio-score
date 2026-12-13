@@ -7,6 +7,8 @@
 
 Obsidian 版は専用リポジトリ [obsidian-audio-score](https://github.com/takeshy/obsidian-audio-score) で配布・開発しています。
 
+![Morning.mid の大譜表とコード名、再生中の第2小節](docs/images/score-ja.png)
+
 ## 機能
 
 - **2種類のピッチ検出モデル**
@@ -32,39 +34,39 @@ Obsidian 版は専用リポジトリ [obsidian-audio-score](https://github.com/t
 
 ## 使い方
 
-1. kiokuflow サイドバーで Audio Score パネルを開く。音声以外のファイル選択時は **Load Audio File** ボタンのみ表示
+1. **プラグイン** から **Audio Score** を開きます。右サイドバーの **音声ファイルを読み込む** を押すか、点線の枠に音声ファイルや MIDI をドロップします。
 
-![初期画面](docs/images/before_open.png)
+![音声ファイルの読み込みボタンとドロップ領域](docs/images/before_open-ja.png)
 
-2. Drive で音声ファイルを選択すると、BPM指定・音源分離・解析モデルを含むソースカードが自動表示
+2. Drive の音声ファイルを選ぶと、右サイドバーで BPM の指定、音源分離、解析モデルの選択ができます。
 
-![音声ファイル選択](docs/images/after_open.png)
+![Morning.wav の BPM 指定、音源分離、採譜の調整と解析モデル](docs/images/after_open-ja.png)
 
-3. 音声ファイルを直接開くとオーディオプレイヤーとソースカードが表示
+3. 音声ファイルを開くと、中央のプレイヤーで元の音声を確認できます。
 
-![音声ファイルを開いた状態](docs/images/opened.png)
+![KiokuFlow の音声プレイヤーと右サイドバーの解析パネル](docs/images/opened-ja.png)
 
-4. 必要に応じて音源分離を実行してステムを分離（ピアノ、ボーカル等）。pianoステム選択時はPiano Transcriptionが自動選択。分離したWAVをダウンロードして後から楽譜起こしやMIDI変換に利用可能
+4. 特定の楽器だけを採譜したい場合は、**音源分離** を実行します。分離後に **Piano** を選ぶと、解析モデルが **Piano Transcription** に切り替わります。各パートは WAV でダウンロードできます。
 
-![音源分離](docs/images/separated.png)
+![分離後に Piano を選択し、解析モデルが Piano Transcription に切り替わった状態](docs/images/separated-ja.png)
 
-5. 検出モデルを選択して **解析** をクリック。解析や音源分離は **中止** ボタンで停止できます。音源を切り替えたときも処理を中止します。
+5. 解析モデルを選び、**解析** を押します。下図では分離前の音声を **Basic Pitch** で採譜しています。解析や音源分離は **中止** ボタンで停止できます。音源を切り替えたときも処理を中止します。
 
-![解析中](docs/images/analyzing.png)
+![Basic Pitch のピッチ検出の進捗と中止ボタン](docs/images/analyzing-ja.png)
 
-6. 解析後は楽譜を再生したり、小節をクリックして途中から再生したり、PDFやテキストを出力したりできます。メインビューが開かないときはサイドバーに楽譜が表示されます。音符を検出したときだけ、新しい `.audioscore` ファイルを保存します。同名のファイルがある場合は連番を付けます。
+6. 解析で音符を検出すると、新しい `.audioscore` ファイルが保存されます。同名のファイルがある場合は連番が付きます。保存したファイルを開くと、下図のようにメインビューに楽譜が表示されます。メインビューが開かないときはサイドバーに表示されます。**再生** で先頭から、小節をクリックするとその位置から再生できます。PDF やテキストにも書き出せます。
 
    AIコード分析の初期設定はオフです。Audio Scoreの設定で有効にすると、解析後に楽譜テキストをホストのAIモデルに送信します。モデルによっては料金が発生します。音声はAIに送信しません。Desktopではホストの **Use AI features** も有効な場合に限り送信します。
 
-![解析結果](docs/images/analyzed.png)
+![Morning.wav から採譜した楽譜を開き、再生中の小節を表示](docs/images/analyzed-ja.png)
 
 7. **MIDI** からDrive（Desktopでは現在のワークスペース）への新規保存かダウンロードを選びます。読み込んだMIDIは、ファイル名に `_copy` を付けて元データをそのまま出力します。楽譜表示には途中のテンポ・拍子変更や小節をまたぐタイが反映されます。再生にはピアノ音源を使い、出力ファイルには元の音色、コントローラー情報、トラック構成を保持します。
 
-![MIDIエクスポート](docs/images/midi.png)
+![MIDI の保存先を「Drive に保存」と「ダウンロード」から選択](docs/images/midi-ja.png)
 
 8. エクスポートした MIDI を [MuseScore Studio](https://musescore.org/) で開くと、美しく整形された楽譜と高品質なピアノ音色で再生できます。Audio Score は MuseScore Studio と組み合わせて使うことを前提としています
 
-![MuseScore Studio](docs/images/muse_score_studio.png)
+![MuseScore Studio で別の MIDI ファイルを開いた例](docs/images/muse_score_studio.png)
 
 ### 音源分離と採譜の調整
 
