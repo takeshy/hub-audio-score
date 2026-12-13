@@ -10,6 +10,7 @@ import { detectPitchBasicPitch } from "../core/basicPitchDetector";
 import { separateAll, STEM_NAMES, DEFAULT_NUM_WORKERS } from "../core/demucsService";
 import { buildScoreFromNotes } from "../core/noteSegmenter";
 import { t } from "../i18n";
+import { scoreClefs } from "./scoreLayout";
 import { withChordNames } from "../core/chordNames";
 import { PlaybackStatus } from "./PlaybackStatus";
 import { createOutput, unchangedOutput, type OutputDrive } from "../storage/output";
@@ -106,6 +107,7 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
   const [phase, setPhase] = React.useState<Phase>(localFile ? "loading" : "idle");
   const [progress, setProgress] = React.useState<AnalysisProgress | null>(null);
   const [score, setScore] = React.useState<ScoreData | null>(null);
+  const grandStaff = React.useMemo(() => score && scoreClefs(score).length === 2, [score]);
   const [error, setError] = React.useState<string>("");
   const fileName = activeFileName ?? "";
   const job = React.useRef<AbortController | null>(null);
@@ -758,7 +760,7 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
                   {score.key.root} {score.key.mode}
                 </span>
                 <span className="audio-score-info-label">{i.clef}:</span>
-                <span>{score.clef === "treble" ? i.treble : i.bass}</span>
+                <span>{grandStaff ? i.grandStaff : score.clef === "treble" ? i.treble : i.bass}</span>
                 <span className="audio-score-info-label">{i.totalNotes}:</span>
                 <span>{totalNotes}</span>
                 <span className="audio-score-info-label">{i.measures}:</span>

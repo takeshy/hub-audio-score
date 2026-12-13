@@ -7,6 +7,10 @@ import {
   ClefType,
 } from "../types";
 
+// MIDI tempo changes can occur within a bar. Keep the original musical
+// positions for notation while playback uses elapsed seconds.
+export const midiTiming = new WeakMap<DetectedNote, { offset: number; duration: number }>();
+
 // Note names with sharps
 const NOTE_NAMES_SHARP = [
   "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
@@ -134,7 +138,7 @@ export function detectKey(midiNotes: number[]): KeySignature {
   }
 
   // Build pitch class histogram
-  const histogram = new Array(12).fill(0);
+  const histogram = new Array<number>(12).fill(0);
   for (const midi of midiNotes) {
     if (midi >= 0) histogram[pitchClass(midi)]++;
   }

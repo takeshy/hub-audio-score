@@ -65,6 +65,12 @@ Both hosts use the same GitHub Release. kiokuflow loads `main.js`. kiokuflow-des
 
 ![MuseScore Studio](docs/images/muse_score_studio.png)
 
+## Reading the score
+
+Scores spanning low and high registers use a grand staff split at middle C (C4). Dense measures get more space, with bar numbers and chord names above the staff. Use **− / +** to zoom and select the percentage to reset to 100%. Turn **Follow** off to read ahead while listening.
+
+**Simplify** is on by default. It shortens overlapping notes at the next attack on the same staff to reduce ties. Turn it off to see the original written durations and ties. This setting also applies to the PDF. Playback, saved scores and MIDI exports stay unchanged.
+
 ## Architecture
 
 ```

@@ -5,7 +5,7 @@
 
 import * as React from "react";
 import { getState, setState, useStore, usePlayback } from "../store";
-import { renderScore, calculateSize, hitTestMeasure, RenderOptions } from "./ScoreRenderer";
+import { defaultView, ScoreViewport, ViewControls } from "./ScoreViewport";
 import { exportScorePdf } from "./pdfExport";
 import { t } from "../i18n";
 import { withChordNames } from "../core/chordNames";
@@ -51,10 +51,7 @@ function ScoreView({ api, language, inline, fileRoot, fileId, filePath, fileName
   const [pdfExporting, setPdfExporting] = React.useState(false);
   const [openedScore, setOpenedScore] = React.useState<ScoreData | null>(null);
   const [openedFileName, setOpenedFileName] = React.useState("");
-  const containerRef = React.useRef<HTMLDivElement>(null);
-  const canvasAreaRef = React.useRef<HTMLDivElement>(null);
-  const canvasRef = React.useRef<HTMLCanvasElement>(null);
-  const [canvasWidth, setCanvasWidth] = React.useState(800);
+  const [view, setView] = React.useState(defaultView);
   const [highlightMeasure, setHighlightMeasure] = React.useState(0);
   const [loadError, setLoadError] = React.useState("");
   const fileSelected = !!sourceId && /\.(audioscore|midi?)$/i.test(activeFileName || sourceId);
@@ -154,96 +151,6 @@ function ScoreView({ api, language, inline, fileRoot, fileId, filePath, fileName
     return () => cancelAnimationFrame(rafId);
   }, [playbackHandle, score, sound]);
 
-  const hasScore = !!score;
-
-  // Track canvas area width (excluding padding) via ResizeObserver
-  React.useEffect(() => {
-    const el = canvasAreaRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        const w = entry.contentRect.width;
-        if (w > 0) setCanvasWidth(w);
-      }
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [hasScore]);
-
-  // Read CSS variables for dark mode colors
-  const getColors = React.useCallback(() => {
-    const style = getComputedStyle(document.documentElement);
-    return {
-      bg: style.getPropertyValue("--as-bg-primary").trim() || "#ffffff",
-      text: style.getPropertyValue("--as-text").trim() || "#1a1a1a",
-      secondary: style.getPropertyValue("--as-text-secondary").trim() || "#666666",
-      border: style.getPropertyValue("--as-border").trim() || "#d8d8da",
-      accent: style.getPropertyValue("--as-accent").trim() || "#2563eb",
-      muted: style.getPropertyValue("--as-text-muted").trim() || "#999999",
-    };
-  }, []);
-
-  // Render score to canvas
-  React.useEffect(() => {
-    if (!score || !canvasRef.current) return;
-
-    const canvas = canvasRef.current;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    const colors = getColors();
-    const dpr = window.devicePixelRatio || 1;
-
-    // iOS Safari has a max canvas area of ~16.7 million pixels.
-    // Reduce effective DPR when the canvas would exceed this limit.
-    const MAX_CANVAS_AREA = 16_777_216;
-
-    const opts: RenderOptions = {
-      width: canvasWidth,
-      backgroundColor: colors.bg,
-      staffColor: colors.secondary,
-      noteColor: colors.text,
-      accentColor: colors.accent,
-      chordAnnotations,
-      highlightMeasure,
-    };
-    const size = calculateSize(score, opts);
-
-    let effectiveDpr = dpr;
-    if (size.width * dpr * size.height * dpr > MAX_CANVAS_AREA) {
-      effectiveDpr = Math.sqrt(MAX_CANVAS_AREA / (size.width * size.height));
-    }
-    effectiveDpr = Math.min(effectiveDpr, 32760 / size.height);
-    canvas.width = Math.floor(size.width * effectiveDpr);
-    canvas.height = Math.floor(size.height * effectiveDpr);
-    canvas.style.width = `${size.width}px`;
-    canvas.style.height = `${size.height}px`;
-    ctx.setTransform(effectiveDpr, 0, 0, effectiveDpr, 0, 0);
-
-    renderScore(ctx, score, opts);
-  }, [score, chordAnnotations, canvasWidth, getColors, highlightMeasure]);
-
-  // Canvas click → play from clicked measure
-  const handleCanvasClick = React.useCallback(
-    (e: React.MouseEvent<HTMLCanvasElement>) => {
-      if (!score) return;
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      const rect = canvas.getBoundingClientRect();
-      const x = e.clientX - rect.left;
-      const y = e.clientY - rect.top;
-      const opts: RenderOptions = {
-        width: canvasWidth,
-        chordAnnotations,
-      };
-      const measure = hitTestMeasure(score, opts, x, y);
-      if (measure != null) {
-        startPlayback(measure);
-      }
-    },
-    [score, canvasWidth, chordAnnotations, startPlayback],
-  );
-
   // PDF export handler
   const handleSavePdf = React.useCallback(async () => {
     if (!score || pdfExporting) return;
@@ -252,7 +159,7 @@ function ScoreView({ api, language, inline, fileRoot, fileId, filePath, fileName
       const title = fileName
         ? fileName.replace(/\.[^.]+$/, "")
         : "Score";
-      await exportScorePdf(score, title, chordAnnotations);
+      await exportScorePdf(score, title, chordAnnotations, view.simplify);
       setSaveMsg(i.savePdfSuccess);
       setTimeout(() => setSaveMsg(""), 3000);
     } catch (err) {
@@ -262,16 +169,17 @@ function ScoreView({ api, language, inline, fileRoot, fileId, filePath, fileName
     } finally {
       setPdfExporting(false);
     }
-  }, [score, fileName, chordAnnotations, i, pdfExporting]);
+  }, [score, fileName, chordAnnotations, i, pdfExporting, view.simplify]);
 
   return (
-    <div className="audio-score-main" ref={containerRef}>
+    <div className="audio-score-main">
       {!score ? (
         <div className="audio-score-main-empty">{loadError || i.mainViewEmpty}</div>
       ) : (
         <>
           {/* Toolbar */}
           <div className="audio-score-main-tabs">
+            <ViewControls i={i} view={view} change={setView} />
             <PlaybackStatus sound={sound} i={i} />
             <div className="audio-score-main-tab-spacer" />
             <button className="audio-score-btn" onClick={handlePlayStop}>
@@ -287,15 +195,8 @@ function ScoreView({ api, language, inline, fileRoot, fileId, filePath, fileName
             {saveMsg && <span className="audio-score-export-msg">{saveMsg}</span>}
           </div>
 
-          {/* Canvas area */}
-          <div className="audio-score-main-canvas-area" ref={canvasAreaRef}>
-            <canvas
-              ref={canvasRef}
-              className="audio-score-canvas"
-              onClick={handleCanvasClick}
-              style={{ cursor: "pointer" }}
-            />
-          </div>
+          <ScoreViewport score={score} view={view} chordAnnotations={chordAnnotations}
+            highlight={highlightMeasure} play={startPlayback} />
         </>
       )}
     </div>

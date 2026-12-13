@@ -4,6 +4,7 @@
  */
 
 import { jsPDF } from "jspdf";
+import { pageSystems } from "./scoreLayout";
 import { ScoreData } from "../types";
 import { renderSystems, getSystemLayouts, RenderOptions } from "./ScoreRenderer";
 import type { ChordAnnotation } from "../core/aiService";
@@ -31,6 +32,7 @@ export async function exportScorePdf(
   score: ScoreData,
   title: string,
   chordAnnotations?: ChordAnnotation[],
+  simplify = true,
 ): Promise<void> {
   // Printable area in mm
   const printW = A4_W - MARGIN_LEFT - MARGIN_RIGHT; // 190mm
@@ -43,6 +45,7 @@ export async function exportScorePdf(
   // Get layout information at this width
   const renderOpts: RenderOptions = {
     width: canvasWidthPx,
+    simplify,
     backgroundColor: "#ffffff",
     staffColor: "#333333",
     noteColor: "#000000",
@@ -52,27 +55,23 @@ export async function exportScorePdf(
   const layout = getSystemLayouts(score, renderOpts);
   if (!layout.systems.length) throw new Error("Empty score");
   const canvas = document.createElement("canvas");
-  canvas.width = Math.ceil(layout.canvasWidth);
+  canvas.width = Math.ceil(canvasWidthPx);
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("Cannot create canvas context");
 
-  const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+  const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4", compress: true });
   if (title) {
     const image = renderTitleImage(title, canvas.width, TARGET_DPI);
     pdf.addImage(image.toDataURL("image/png"), "PNG", MARGIN_LEFT, MARGIN_TOP,
       printW, printW * image.height / image.width);
   }
-  const step = layout.staffHeight + layout.systemGap;
-  const top = Math.max(layout.topMargin, layout.systemGap / 2);
-  const bottom = layout.staffHeight + layout.systemGap / 2;
   for (let first = 0; first < layout.systems.length;) {
     if (first) pdf.addPage();
     const extra = !first && title ? TITLE_HEIGHT + 2 : 0;
     const available = mmToPx(printH - extra);
-    const count = Math.max(1, 1 + Math.floor((available - top - bottom) / step));
-    const page = layout.systems.slice(first, first + count)
-      .map((system, i) => ({ ...system, y: top + i * step }));
-    canvas.height = Math.ceil(page[page.length - 1].y + bottom);
+    const page = pageSystems(layout.systems, first, available);
+    const last = page[page.length - 1];
+    canvas.height = Math.ceil(last.top + last.height);
     renderSystems(ctx, score, page, renderOpts);
     pdf.addImage(canvas.toDataURL("image/png"), "PNG", MARGIN_LEFT, MARGIN_TOP + extra,
       printW, printW * canvas.height / canvas.width);
