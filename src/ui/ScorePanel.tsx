@@ -1,3 +1,4 @@
+import { tempoLabel } from "../core/musicTheory";
 /**
  * Main sidebar panel for Audio Score plugin.
  * Handles audio file loading, analysis pipeline, and score display.
@@ -7,7 +8,9 @@ import * as React from "react";
 import { createPortal } from "react-dom";
 import { ScoreData, AnalysisSettings, AnalysisProgress, DEFAULT_SETTINGS, StemName } from "../types";
 import { detectPitchBasicPitch } from "../core/basicPitchDetector";
-import { separateAll, STEM_NAMES, DEFAULT_NUM_WORKERS } from "../core/demucsService";
+import { AnalysisOptions } from "./AnalysisOptions";
+import { DetectionCache } from "../core/analysisOptions";
+import { separateSelected, STEM_NAMES, DEFAULT_NUM_WORKERS } from "../core/demucsService";
 import { buildScoreFromNotes } from "../core/noteSegmenter";
 import { t } from "../i18n";
 import { scoreClefs } from "./scoreLayout";
@@ -136,7 +139,15 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
   // Raw decoded audio (always the original file audio)
   const audioRef = React.useRef<AudioBuffer | null>(null);
 
-  // Demucs state: all 6 stems cached after a single separateAll() run
+  const [detections] = React.useState(() => new DetectionCache());
+  const [keep, setKeep] = React.useState<StemName | "all">("all");
+  const [chain, setChain] = React.useState(false);
+  const [remaining, setRemaining] = React.useState("");
+  const estimate = (started: number, fraction: number) => {
+    const elapsed = (performance.now() - started) / 1000;
+    setRemaining(elapsed > 1 && fraction > 0 && fraction < 1
+      ? i.eta.replace("{s}", String(Math.ceil(elapsed * (1 - fraction) / fraction))) : "");
+  };
   const demucsBufferRef = React.useRef<AudioBuffer | null>(null);
   const stemBuffers = React.useRef<Map<StemName, AudioBuffer>>(new Map());
   const [demucsStem, setDemucsStem] = React.useState<StemName | null>(null);
@@ -241,7 +252,7 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
         setStemPlaying(false);
       }
     };
-  }, [demucsStem]);
+  }, [demucsStem, demucsDone]);
 
   // Sync score, chordAnnotations, and fileName to shared store for main view
   React.useEffect(() => {
@@ -293,16 +304,17 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
    * Run pitch detection and build score.
    * Uses the Demucs-separated buffer if available, otherwise the raw audio.
    */
-  const runAnalysis = React.useCallback(async () => {
+  const runAnalysis = React.useCallback(async (stem = demucsStem, options = settings) => {
     const signal = beginJob();
     setPhase("analyzing");
+    setRemaining("");
     setAiError("");
     setAiMessage("");
     setError("");
     setScore(null);
 
     try {
-      const bpmOverride = bpmInput ? Number(bpmInput) : settings.bpmOverride;
+      const bpmOverride = bpmInput ? Number(bpmInput) : options.bpmOverride;
       if (!Number.isFinite(bpmOverride) || (bpmOverride !== 0 && bpmOverride < 4) || bpmOverride > 300) {
         throw new Error(i.bpmOverrideHint);
       }
@@ -311,25 +323,33 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
       if (signal.aborted) return;
       if (!decoded) { setPhase("error"); setError(i.errorNoAudio); return; }
       const analysisBuffer = demucsBufferRef.current ?? decoded;
-      let notes;
-      if (settings.detectorType === "piano_transcription") {
-        setProgress({ stage: "loading_ort", percent: 5 });
-        const { detectPitchPianoTranscription } = await import("../core/pianoTranscriptionService");
-        notes = await detectPitchPianoTranscription(
-          analysisBuffer,
-          (assetName) => api.assets.fetch(assetName),
-          (pct) => setProgress({ stage: "pitch", percent: 10 + pct * 0.75 }),
-          undefined, signal,
-        );
-      } else {
-        setProgress({ stage: "loading_model", percent: 10 });
-        notes = await detectPitchBasicPitch(
-          analysisBuffer,
-          (pct) => setProgress({ stage: "pitch", percent: 10 + pct * 0.75 }),
-          settings.onsetThreshold,
-          settings.frameThreshold,
-          undefined, signal,
-        );
+      const piano = options.detectorType === "piano_transcription";
+      const sensitivity = piano ? [options.pianoOnset, options.pianoFrame] : [options.onsetThreshold, options.frameThreshold];
+      if (sensitivity.some(v => !Number.isFinite(v) || v < (piano ? 0.05 : 0) || v > 1) ||
+          !(options.minAmplitude >= 0 && options.minAmplitude <= 1) ||
+          !(options.minNoteDuration >= 0.01 && options.minNoteDuration <= 1)) throw new Error(i.invalidAnalysis);
+      let notes = detections.get(analysisBuffer, options);
+      if (!notes) {
+        let started = 0;
+        const report = (pct: number) => {
+          if (signal.aborted) return;
+          const first = piano ? 30 : 0;
+          if (!started && pct >= first) started = performance.now();
+          if (started) estimate(started, (pct - first) / (100 - first));
+          setProgress({ stage: "pitch", percent: 10 + pct * 0.75 });
+        };
+        if (piano) {
+          setProgress({ stage: "loading_ort", percent: 5 });
+          const { detectPitchPianoTranscription } = await import("../core/pianoTranscriptionService");
+          notes = await detectPitchPianoTranscription(analysisBuffer, name => api.assets.fetch(name),
+            report, undefined, signal, options.pianoOnset, options.pianoFrame);
+        } else {
+          setProgress({ stage: "loading_model", percent: 10 });
+          notes = await detectPitchBasicPitch(analysisBuffer, report,
+            options.onsetThreshold, options.frameThreshold, undefined, signal);
+        }
+        signal.throwIfAborted();
+        detections.set(analysisBuffer, options, notes);
       }
 
       signal.throwIfAborted();
@@ -337,17 +357,17 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
       await new Promise((r) => setTimeout(r, 0));
 
       if (signal.aborted) return;
-      const scoreData = withChordNames(buildScoreFromNotes(notes, { ...settings, bpmOverride }));
+      const scoreData = withChordNames(buildScoreFromNotes(notes, { ...options, bpmOverride }));
 
       setProgress({ stage: "done", percent: 100 });
       setScore(scoreData);
-      setScoreStem(demucsStem);
+      setScoreStem(stem);
       setChordAnnotations(scoreData.chordAnnotations ?? []);
 
       setPhase("done");
       if (!scoreData.measures.length) return;
       const base = fileName.replace(/\.[^.]+$/, "") || "score";
-      const name = base + (demucsStem ? "_" + demucsStem : "") + ".audioscore";
+      const name = base + (stem ? "_" + stem : "") + ".audioscore";
       const json = JSON.stringify(scoreData);
       let saved;
       try {
@@ -377,16 +397,16 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
       setError(`${i.errorAnalysis}: ${msg}`);
       setPhase("error");
     }
-  }, [settings, bpmInput, i, api, demucsStem, ensureAudioDecoded]);
+  }, [settings, bpmInput, i, api, demucsStem, ensureAudioDecoded, detections]);
 
   /**
-   * Run Demucs separateAll to get all 6 stems at once.
-   * Default analysis stem is "piano".
+   * Run the six-source model and retain only the requested outputs.
    */
   const handleDemucsRun = React.useCallback(async () => {
     if (demucsRunning) return;
     const signal = beginJob();
     setDemucsRunning(true);
+    setRemaining("");
     setDemucsProgress(0);
     setDemucsError("");
     demucsBufferRef.current = null;
@@ -397,15 +417,20 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
     try {
       const decoded = await ensureAudioDecoded(signal);
       if (!decoded) { setDemucsRunning(false); setDemucsError(i.errorNoAudio); return; }
-      const all = await separateAll(
-        decoded,
+      let started = 0;
+      const all = await separateSelected(
+        decoded, keep === "all" ? STEM_NAMES : [keep],
         (assetName) => api.assets.fetch(assetName),
         (p) => {
           if (signal.aborted) return;
           if (p.stage === "downloading_wasm")       setDemucsProgress(p.percent * 0.1);
           else if (p.stage === "downloading_model") setDemucsProgress(10 + p.percent * 0.3);
           else if (p.stage === "initializing")      setDemucsProgress(40 + p.percent * 0.1);
-          else                                      setDemucsProgress(50 + p.percent * 0.5);
+          else {
+            if (!started) started = performance.now();
+            estimate(started, p.percent / 100);
+            setDemucsProgress(50 + p.percent * 0.5);
+          }
         },
         demucsWorkers, signal,
       );
@@ -413,11 +438,15 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
       for (const [name, buf] of Object.entries(all)) {
         stemBuffers.current.set(name as StemName, buf);
       }
-      setDemucsStem(DEFAULT_ANALYSIS_STEM);
-      demucsBufferRef.current = all[DEFAULT_ANALYSIS_STEM];
+      const stem = keep === "all" ? DEFAULT_ANALYSIS_STEM : keep;
+      setDemucsStem(stem);
+      demucsBufferRef.current = all[stem]!;
       setDemucsDone(true);
-      if (DEFAULT_ANALYSIS_STEM === "piano") {
-        setSettings((prev) => ({ ...prev, detectorType: "piano_transcription" as any }));
+      const options: AnalysisSettings = { ...settings, detectorType: stem === "piano" ? "piano_transcription" : "basic_pitch" };
+      setSettings(options);
+      if (chain) {
+        setDemucsRunning(false);
+        await runAnalysis(stem, options);
       }
     } catch (err) {
       if (!signal.aborted) setDemucsError(err instanceof Error ? err.message : String(err));
@@ -427,7 +456,7 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
         setDemucsProgress(0);
       }
     }
-  }, [demucsRunning, api.assets, demucsWorkers, ensureAudioDecoded, i]);
+  }, [demucsRunning, api.assets, demucsWorkers, ensureAudioDecoded, i, keep, chain, runAnalysis, settings]);
 
   const handleFileChange = React.useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -522,8 +551,7 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
       setStemPlaying(false);
       return;
     }
-    if (!demucsStem) return;
-    const buf = stemBuffers.current.get(demucsStem);
+    const buf = demucsStem ? stemBuffers.current.get(demucsStem) : audioRef.current;
     if (!buf) return;
     const ctx = new AudioContext();
     const src = ctx.createBufferSource();
@@ -621,6 +649,17 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
               <>
                 {!demucsDone && (
                   <div className="audio-score-sep-row">
+                    <label className="audio-score-retain">{i.retained}
+                      <select value={keep} disabled={demucsRunning || phase === "analyzing"}
+                        onChange={e => setKeep(e.currentTarget.value as StemName | "all")}>
+                        <option value="all">{i.allStems}</option>
+                        {STEM_NAMES.map(stem => <option key={stem} value={stem}>{stem}</option>)}
+                      </select>
+                    </label>
+                    <label className="audio-score-retain">{i.thenAnalyze}{keep === "all" ? " (piano)" : ""}
+                      <input type="checkbox" checked={chain} disabled={demucsRunning || phase === "analyzing"}
+                        onChange={e => setChain(e.currentTarget.checked)} />
+                    </label>
                     <div className="audio-score-workers-row">
                       <label className="audio-score-workers-label">Workers</label>
                       <select
@@ -636,7 +675,7 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
                     </div>
                     <button
                       className={`audio-score-btn mod-cta audio-score-load-btn${demucsRunning ? " is-loading" : ""}`}
-                      onClick={handleDemucsRun}
+                      onClick={() => void handleDemucsRun()}
                       disabled={demucsRunning || phase === "analyzing"}
                     >
                       {demucsRunning ? i.stageSeparating : i.sourceSeparation}
@@ -648,6 +687,7 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
                     <div className="audio-score-progress-bar">
                       <div className="audio-score-progress-fill" style={{ width: `${demucsProgress}%` }} />
                     </div>
+                    <span className="audio-score-progress-label">{Math.round(demucsProgress)}% {remaining}</span>
                   </div>
                 )}
                 {demucsError && <div className="audio-score-error">{demucsError}</div>}
@@ -656,7 +696,12 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
                 {demucsDone && (
                   <>
                     <div className="audio-score-stem-grid">
-                      {STEM_NAMES.map((stem) => (
+                      <button className={`audio-score-stem-btn${demucsStem == null ? " is-selected" : ""}`}
+                        disabled={phase === "analyzing"} onClick={() => {
+                          setDemucsStem(null);
+                          demucsBufferRef.current = null;
+                        }}>{i.original}</button>
+                      {STEM_NAMES.filter(stem => stemBuffers.current.has(stem)).map((stem) => (
                         <button
                           key={stem}
                           className={`audio-score-stem-btn${demucsStem === stem ? " is-selected" : ""}`}
@@ -686,17 +731,25 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
                       <button
                         className="audio-score-btn"
                         onClick={handleStemPlayStop}
-                        disabled={!demucsStem}
+                        disabled={demucsStem == null && !hasDecodedAudio}
                       >
                         {stemPlaying ? i.stop : i.play}
                       </button>
                     </div>
                     <p className="audio-score-hint">{i.stemDownloadHint}</p>
+                    <button className="audio-score-btn" disabled={phase === "analyzing"} onClick={() => {
+                      stemBuffers.current.clear();
+                      demucsBufferRef.current = null;
+                      setDemucsStem(null);
+                      setDemucsDone(false);
+                    }}>{i.changeStems}</button>
                   </>
                 )}
               </>
             )}
 
+            <AnalysisOptions i={i} settings={settings} change={setSettings} disabled={demucsRunning || phase === "analyzing"}
+              manualTempo={Number(bpmInput || settings.bpmOverride) > 0} />
             {/* Detector + Analyze */}
             <div className="audio-score-analyze-section">
               <label className="audio-score-model-label">{i.detectorType}</label>
@@ -709,9 +762,11 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
                 <option value="basic_pitch">{i.detectorBasicPitch}</option>
                 <option value="piano_transcription">{i.detectorPianoTranscription}</option>
               </select>
+              {phase !== "analyzing" && detections.get(demucsBufferRef.current ?? audioRef.current, settings) &&
+                <small>{i.cachedNotes}</small>}
               <button
                 className="audio-score-btn mod-cta audio-score-load-btn"
-                onClick={runAnalysis}
+                onClick={() => void runAnalysis()}
                 disabled={phase === "analyzing" || demucsRunning}
               >
                 {phase === "analyzing" ? i.analyzing : i.analyze}
@@ -738,7 +793,7 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
               />
             </div>
             <span className="audio-score-progress-label">
-              {progressLabel(progress)}
+              {progressLabel(progress)} {Math.round(progress.percent)}% {remaining}
             </span>
           </div>
         )}
@@ -754,7 +809,7 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
             <div className="audio-score-info">
               <div className="audio-score-info-grid">
                 <span className="audio-score-info-label">{i.bpm}:</span>
-                <span>{score.bpm}</span>
+                <span>{tempoLabel(score)}</span>
                 <span className="audio-score-info-label">{i.key}:</span>
                 <span>
                   {score.key.root} {score.key.mode}

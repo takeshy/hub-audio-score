@@ -55,7 +55,7 @@ export function SettingsPanel({ api, language, onClose }: SettingsPanelProps) {
       <h3>{i.settingsTitle}</h3>
 
       <div className="audio-score-settings-grid">
-        <label>{i.onsetThreshold}</label>
+        <label>Basic Pitch · {i.onsetThreshold}</label>
         <input
           type="number"
           value={settings.onsetThreshold}
@@ -65,7 +65,7 @@ export function SettingsPanel({ api, language, onClose }: SettingsPanelProps) {
           onChange={(e) => update("onsetThreshold", Number(e.target.value))}
         />
 
-        <label>{i.frameThreshold}</label>
+        <label>Basic Pitch · {i.frameThreshold}</label>
         <input
           type="number"
           value={settings.frameThreshold}
@@ -75,6 +75,12 @@ export function SettingsPanel({ api, language, onClose }: SettingsPanelProps) {
           onChange={(e) => update("frameThreshold", Number(e.target.value))}
         />
 
+        <label>Piano · {i.onsetThreshold}</label>
+        <input type="number" required min={0.05} max={1} step={0.05} value={settings.pianoOnset}
+          onChange={e => update("pianoOnset", Number(e.currentTarget.value))} />
+        <label>Piano · {i.frameThreshold}</label>
+        <input type="number" required min={0.05} max={1} step={0.05} value={settings.pianoFrame}
+          onChange={e => update("pianoFrame", Number(e.currentTarget.value))} />
         <label>{i.minNoteDuration}</label>
         <input
           type="number"

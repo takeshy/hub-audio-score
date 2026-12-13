@@ -65,6 +65,14 @@ Both hosts use the same GitHub Release. kiokuflow loads `main.js`. kiokuflow-des
 
 ![MuseScore Studio](docs/images/muse_score_studio.png)
 
+### Separation and transcription options
+
+Under **Keep tracks**, select all six tracks or one instrument. Keeping one track reduces memory and temporary storage for the results. Demucs still computes all six tracks. Enable **Analyze after separation** to transcribe the selected instrument, or piano if you kept all six. Select **Original** to listen to or transcribe the full recording again.
+
+Open **Transcription options** to adjust key, meter, pitch range, minimum note duration and amplitude. Keep the original onset times or snap them to sixteenth or thirty-second notes (default). While the audio stays open, choosing **Analyze** again after these edits or a BPM change reuses the detected notes. Changing the model or its sensitivity runs detection again. Basic Pitch and Piano Transcription have separate thresholds.
+
+Tempo is fixed by default. With automatic BPM, enable **Follow tempo** to estimate tempo per measure and save changes in both the score and MIDI. Enter a BPM to lock the tempo.
+
 ## Reading the score
 
 Scores spanning low and high registers use a grand staff split at middle C (C4). Dense measures get more space, with bar numbers and chord names above the staff. Use **− / +** to zoom and select the percentage to reset to 100%. Turn **Follow** off to read ahead while listening.
@@ -104,9 +112,9 @@ src/
 1. **Decode** — Web Audio API decodes the input file
 2. **Separate** (optional) — Demucs isolates the selected stem
 3. **Detect** — Basic Pitch or Piano Transcription extracts notes
-4. **BPM** — histogram-based inter-onset interval analysis
-5. **Quantize** — snap start times to 32nd-note grid, durations to nearest musical value
-6. **Key** — Krumhansl-Schmuckler algorithm on pitch class histogram
+4. **BPM** — estimate tempo from intervals between attacks and their strengths
+5. **Quantize** — keep onset times or snap to a sixteenth or thirty-second note grid
+6. **Key** — Krumhansl-Schmuckler algorithm on pitch classes weighted by duration and amplitude
 7. **Measures** — partition notes by time signature and downbeat offset
 8. **Render** — draw on canvas staff with proper notation
 
@@ -124,8 +132,8 @@ src/
 | AI chord analysis | Off | Send score text to the configured host model |
 | Pitch Range | All | all / cut bass (C3+) / melody only (C4-C7) |
 | Min Amplitude | 0 | Amplitude threshold (0 = off) |
-| Source Separation | Off | Enable Demucs stem isolation |
-| Separation Stem | Piano | Target stem: drums, bass, other, vocals, guitar, piano |
+| Keep tracks | All six tracks | Keep all tracks or one instrument |
+| Piano onset and frame thresholds | 0.3 / 0.1 | Attack and sustain sensitivity |
 
 ## External Assets
 
