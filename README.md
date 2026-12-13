@@ -14,9 +14,10 @@ The Obsidian plugin is maintained in [obsidian-audio-score](https://github.com/t
 - **Source separation** — Demucs WASM (htdemucs_6s) isolates individual stems (piano, vocals, bass, drums, guitar, other) before analysis
 - **Automatic music analysis** — BPM detection, key signature (Krumhansl-Schmuckler), clef selection, beat quantization
 - **Staff notation rendering** — canvas-based display with note heads, accidentals, ledger lines, and measure bars
-- **Score playback** — play back detected notes via Web Audio API; click any measure to start from there; current measure is highlighted during playback
+- **Score playback** — hear sampled grand piano with dynamics and natural note releases. Click a measure to start there and follow the highlight as the score plays.
 - **MIDI import** — open `.mid` / `.midi` files via file picker, drag & drop, or Drive to display as sheet music
 - **Export** — MIDI (save to Drive or download), PDF, plain text score, stem WAV download
+- **Offline chord names** — identify common triads and seventh chords from sounding notes. Saved chord labels take precedence.
 - **AI chord analysis** — opt in to send score text to the host AI after analysis
 - **Bilingual UI** — English and Japanese
 
@@ -56,7 +57,7 @@ Both hosts use the same GitHub Release. kiokuflow loads `main.js`. kiokuflow-des
 
 ![Analysis result](docs/images/analyzed.png)
 
-7. Click **MIDI** to save a new file to Drive (the active Workspace on Desktop) or download it. Imported MIDI is exported as an exact copy with a `_copy` suffix. The score viewer uses tempo and meter changes and shows ties across measures. Playback uses a synthesized tone. Original instruments, controllers and tracks are preserved in the copy.
+7. Click **MIDI** to save a new file to Drive (the active Workspace on Desktop) or download it. Imported MIDI is exported as an exact copy with a `_copy` suffix. The score viewer uses tempo and meter changes and shows ties across measures. Playback uses piano samples. Original instruments, controllers and tracks are preserved in the copy.
 
 ![MIDI export](docs/images/midi.png)
 
@@ -121,6 +122,10 @@ src/
 | Separation Stem | Piano | Target stem: drums, bass, other, vocals, guitar, piano |
 
 ## External Assets
+
+On first score playback, the plugin downloads about 2 MB of piano samples from `tonejs.github.io` through the KiokuFlow asset API. The samples are stored in IndexedDB on this device for offline reuse across scores. If they are unavailable, playback uses a synthesized tone. Playback sends no score or recording to the sample host.
+
+The recordings are [Salamander Grand Piano by Alexander Holm](https://github.com/Tonejs/audio/blob/master/salamander/README) ([CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)). Playback adjusts pitch, level and release.
 
 Large model files are hosted on GCS and downloaded on first use, then cached in IndexedDB.
 

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { parseScoreText } from "./scoreParser";
+import { parseScoreJson, parseScoreText } from "./scoreParser";
 
 const SAMPLE_SCORE = `BPM: 120
 Key: C major
@@ -140,5 +140,31 @@ describe("parseScoreText", () => {
     // At 120 BPM: 32nd note = 0.0625s
     expect(m1.notes[0].startTime).toBeCloseTo(0, 5);
     expect(m1.notes[1].startTime).toBeCloseTo(0.0625, 3);
+  });
+});
+
+describe("parseScoreJson", () => {
+  it("reopens saved scores that predate chord annotations", () => {
+    const score = parseScoreText(SAMPLE_SCORE)!;
+    expect(parseScoreJson(JSON.stringify(score))).toEqual(score);
+    expect(parseScoreJson(JSON.stringify({ ...score, beatUnit: undefined }))).toEqual(score);
+  });
+
+  it("keeps a saved chord aligned when a missing tie is added to an older score", () => {
+    const score = parseScoreText("BPM: 120\nM1: C4(whole)\nM2: E4(quarter) G4(half)")!;
+    score.measures[0].notes[0].duration = 2.5;
+    for (const note of score.measures[1].notes) note.startTime += 0.5;
+    score.chordAnnotations = [{ measureNumber: 2, beatIndex: 0, chordName: "C/E" }];
+    const reopened = parseScoreJson(JSON.stringify(score));
+    expect(reopened.measures[1].notes[0].continuation).toBe(true);
+    expect(reopened.chordAnnotations?.[0]).toMatchObject({ beatIndex: 1, chordName: "C/E" });
+  });
+
+  it("rejects incomplete notes and invalid tempos before rendering", () => {
+    const score = parseScoreText(SAMPLE_SCORE)!;
+    expect(() => parseScoreJson(JSON.stringify({ ...score, bpm: 0 }))).toThrow();
+    expect(() => parseScoreJson(JSON.stringify({
+      ...score, measures: [{ number: 1, notes: [{ midi: 60 }] }],
+    }))).toThrow();
   });
 });

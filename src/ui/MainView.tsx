@@ -8,7 +8,10 @@ import { getState, setState, useStore, usePlayback } from "../store";
 import { renderScore, calculateSize, hitTestMeasure, RenderOptions } from "./ScoreRenderer";
 import { exportScorePdf } from "./pdfExport";
 import { t } from "../i18n";
+import { withChordNames } from "../core/chordNames";
+import { PlaybackStatus } from "./PlaybackStatus";
 import { decodeWorkspaceContent, readPluginBinary } from "../host";
+import type { PianoAssets } from "../core/pianoSamples";
 import type { ScoreData } from "../types";
 import { parseScoreJson } from "../core/scoreParser";
 import { measureSeconds } from "../core/musicTheory";
@@ -16,6 +19,7 @@ import { measureSeconds } from "../core/musicTheory";
 interface MainViewProps {
   language?: string;
   api: {
+    assets: PianoAssets;
     drive: {
       readFile?(path: string): Promise<string>;
     };
@@ -59,7 +63,7 @@ function ScoreView({ api, language, inline, fileRoot, fileId, filePath, fileName
   const chordAnnotations = useSidebar ? sharedChordAnnotations : openedScore?.chordAnnotations;
   const fileName = useSidebar ? sharedFileName : openedFileName;
 
-  const { playbackHandle, startPlayback, handlePlayStop } = usePlayback(score,
+  const { playbackHandle, sound, startPlayback, handlePlayStop } = usePlayback(score, api.assets,
     useSidebar ? scoreSource : fileRoot === "files" ? "files:" + sourceId : sourceId);
 
   React.useEffect(() => {
@@ -107,7 +111,7 @@ function ScoreView({ api, language, inline, fileRoot, fileId, filePath, fileName
         // Keep the file opened by this main view locally. ScorePanel also
         // publishes its local state to the shared store and may briefly emit
         // null while loading, which must not erase an already parsed score.
-        setOpenedScore(parsed);
+        setOpenedScore(withChordNames(parsed));
         setOpenedFileName(nextFileName);
       } catch (error) {
         if (!cancelled) {
@@ -124,7 +128,7 @@ function ScoreView({ api, language, inline, fileRoot, fileId, filePath, fileName
 
   // Highlight current measure during playback
   React.useEffect(() => {
-    if (!playbackHandle || !score) {
+    if (!playbackHandle || !score || sound === "loading") {
       if (highlightMeasure !== 0) setHighlightMeasure(0);
       return;
     }
@@ -137,6 +141,7 @@ function ScoreView({ api, language, inline, fileRoot, fileId, filePath, fileName
     function tick() {
       if (!playbackHandle) return;
       const absTime = playbackHandle.getElapsed();
+      if (absTime === null) return;
       let m = Math.max(1, prevMeasure);
       while (m < starts.length && starts[m] <= absTime + 1e-8) m++;
       if (m !== prevMeasure) {
@@ -147,7 +152,7 @@ function ScoreView({ api, language, inline, fileRoot, fileId, filePath, fileName
     }
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [playbackHandle, score]);
+  }, [playbackHandle, score, sound]);
 
   const hasScore = !!score;
 
@@ -267,6 +272,7 @@ function ScoreView({ api, language, inline, fileRoot, fileId, filePath, fileName
         <>
           {/* Toolbar */}
           <div className="audio-score-main-tabs">
+            <PlaybackStatus sound={sound} i={i} />
             <div className="audio-score-main-tab-spacer" />
             <button className="audio-score-btn" onClick={handlePlayStop}>
               {playbackHandle ? i.stop : i.play}

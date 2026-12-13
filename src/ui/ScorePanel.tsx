@@ -10,6 +10,8 @@ import { detectPitchBasicPitch } from "../core/basicPitchDetector";
 import { separateAll, STEM_NAMES, DEFAULT_NUM_WORKERS } from "../core/demucsService";
 import { buildScoreFromNotes } from "../core/noteSegmenter";
 import { t } from "../i18n";
+import { withChordNames } from "../core/chordNames";
+import { PlaybackStatus } from "./PlaybackStatus";
 import { createOutput, unchangedOutput, type OutputDrive } from "../storage/output";
 import { MainView } from "./MainView";
 import { scoreToText } from "./ScoreRenderer";
@@ -184,7 +186,9 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
         const { parseMidi } = await import("../core/midiImport");
         const bytes = localFile ? await localFile.arrayBuffer() : await readPluginBinary(api, activeFileId!);
         if (cancelled) return;
-        setScore(parseMidi(new Uint8Array(bytes)));
+        const parsed = withChordNames(parseMidi(new Uint8Array(bytes)));
+        setScore(parsed);
+        setChordAnnotations(parsed.chordAnnotations ?? []);
       } else if (/\.audioscore$/i.test(fileName) && activeFileId) {
         const text = api.drive.readFile
           ? await api.drive.readFile(activeFileId)
@@ -193,8 +197,8 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
               return r.text();
             });
         if (cancelled) return;
-        const parsed = parseScoreJson(text.startsWith("data:")
-          ? new TextDecoder().decode(decodeWorkspaceContent(text)) : text);
+        const parsed = withChordNames(parseScoreJson(text.startsWith("data:")
+          ? new TextDecoder().decode(decodeWorkspaceContent(text)) : text));
         setScore(parsed);
         setChordAnnotations(parsed.chordAnnotations ?? []);
       } else if (localFile) {
@@ -246,7 +250,7 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
   }, []);
 
   const { sidebarViewers } = useStore();
-  const { playbackHandle, handlePlayStop } = usePlayback(score, activeFileId);
+  const { playbackHandle, sound, handlePlayStop } = usePlayback(score, api.assets, activeFileId);
 
   const progressLabel = (p: AnalysisProgress): string => {
     const labels: Record<AnalysisProgress["stage"], string> = {
@@ -331,12 +335,12 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
       await new Promise((r) => setTimeout(r, 0));
 
       if (signal.aborted) return;
-      const scoreData = buildScoreFromNotes(notes, { ...settings, bpmOverride });
+      const scoreData = withChordNames(buildScoreFromNotes(notes, { ...settings, bpmOverride }));
 
       setProgress({ stage: "done", percent: 100 });
       setScore(scoreData);
       setScoreStem(demucsStem);
-      setChordAnnotations([]);
+      setChordAnnotations(scoreData.chordAnnotations ?? []);
 
       setPhase("done");
       if (!scoreData.measures.length) return;
@@ -787,6 +791,7 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
                     {i.midiExport}
                   </button>
                 </div>
+                {sidebarViewers > 0 && <PlaybackStatus sound={sound} i={i} />}
                 {aiMessage && <div className="audio-score-ai-msg">{aiMessage}</div>}
                 {sidebarViewers === 0 && (
                   <div className="audio-score-preview">

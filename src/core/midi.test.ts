@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { exportScoreToMidi } from "./midiExport";
+import { withChordNames } from "./chordNames";
 import { parseMidi } from "./midiImport";
 import { ScoreData } from "../types";
 
@@ -217,6 +218,17 @@ describe("MIDI performance and written time", () => {
     expect(score.measures).toHaveLength(2);
     expect(score.measures[0].notes[0]).toMatchObject({ tieToNext: true, duration: 4, durationType: "whole" });
     expect(score.measures[1].notes).toMatchObject([{ continuation: true, duration: 2 }]);
+    expect(JSON.stringify(score)).not.toContain("sourceMidi");
+  });
+
+  it("preserves the original MIDI after assigning offline chord names", () => {
+    const bytes = trackFile([
+      0, 192, 5, 0, 176, 64, 127, 0, ...on, 0, 144, 64, 96, 0, 144, 67, 96,
+      96, ...off, 0, 128, 64, 0, 0, 128, 67, 0,
+    ]);
+    const score = withChordNames(parseMidi(bytes));
+    expect(score.chordAnnotations?.[0].chordName).toBe("C");
+    expect(exportScoreToMidi(score)).toEqual(bytes);
     expect(JSON.stringify(score)).not.toContain("sourceMidi");
   });
 

@@ -175,7 +175,7 @@ function parseNoteToken(
 function parseKey(str: string): KeySignature {
   const parts = str.trim().split(/\s+/);
   const root = parts[0] || "C";
-  const mode = (parts[1] === "minor" ? "minor" : "major") as "major" | "minor";
+  const mode = parts[1] === "minor" ? "minor" : "major";
 
   const accidentalMap: Record<string, number> = {
     "C": 0, "G": 1, "D": 2, "A": 3, "E": 4, "B": 5,
@@ -279,7 +279,9 @@ export function validAnnotation(item: unknown): item is ChordAnnotation {
 
 /** Validate before rendering or generating rests. Never trust serialized binary data. */
 export function parseScoreJson(text: string): ScoreData {
-  const score: ScoreData = JSON.parse(text);
+  const score = JSON.parse(text) as ScoreData;
+  // Early .audioscore files implicitly used quarter-note beats.
+  if (score && typeof score === "object") score.beatUnit ??= 4;
   const invalid = () => { throw new Error("Invalid Audio Score file."); };
   const validUnit = (n: number) => Number.isInteger(n) && n >= 1 && n <= 128 && !(n & (n - 1));
   const validTime = (n: number) => Number.isFinite(n) && n >= 0 && n <= 86400 * 7;
@@ -321,9 +323,25 @@ export function parseScoreJson(text: string): ScoreData {
     }
   }
   if (legacyTies) {
+    // In older scores, a rest may disappear when a tie is inserted. Preserve
+    // saved chord labels by locating their original onsets in the new groups.
+    const original = score.measures;
     const notes = score.measures.flatMap(m => m.notes.filter(n => n.midi >= 0 && !n.continuation));
     score.measures = splitIntoMeasures(notes.sort((a, b) => a.startTime - b.startTime),
       score.bpm, score.beatsPerMeasure, origin, score.beatUnit);
+    fillRests(score.measures, score.bpm, score.beatsPerMeasure, origin, score.beatUnit);
+    if (score.chordAnnotations?.length) {
+      const oldBeats = original.map(m => groupBeats(m.notes));
+      const newBeats = score.measures.map(m => groupBeats(m.notes));
+      for (const chord of score.chordAnnotations) {
+        const barIndex = chord.measureNumber - 1;
+        const time = oldBeats[barIndex]?.[chord.beatIndex]?.notes[0].startTime;
+        if (time == null) continue;
+        const index = newBeats[barIndex]?.findIndex(b => Math.abs(b.notes[0].startTime - time) <= CHORD_TOLERANCE);
+        if (index >= 0) chord.beatIndex = index;
+      }
+    }
+    return score;
   }
   fillRests(score.measures, score.bpm, score.beatsPerMeasure, origin, score.beatUnit);
   return score;

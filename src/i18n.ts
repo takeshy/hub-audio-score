@@ -67,6 +67,9 @@ export interface Translations {
   // Playback
   play: string;
   stop: string;
+  loadingPiano: string;
+  pianoUnsaved: string;
+  pianoFallback: string;
   // AI features
   aiError: string;
   // PDF export
@@ -144,6 +147,9 @@ const en: Translations = {
   analyzeCurrentFile: "Analyze",
   play: "Play",
   stop: "Stop",
+  loadingPiano: "Loading piano…",
+  pianoUnsaved: "Piano could not be saved offline",
+  pianoFallback: "Piano unavailable. Using synth.",
   aiError: "AI processing failed",
   savePdf: "PDF",
   savePdfSuccess: "PDF saved",
@@ -217,6 +223,9 @@ const ja: Translations = {
   analyzeCurrentFile: "解析",
   play: "再生",
   stop: "停止",
+  loadingPiano: "ピアノ音源を準備中…",
+  pianoUnsaved: "ピアノ音源を端末に保存できませんでした",
+  pianoFallback: "音源を読み込めず合成音で再生中",
   aiError: "AI 処理に失敗しました",
   savePdf: "PDF",
   savePdfSuccess: "PDF を保存しました",
