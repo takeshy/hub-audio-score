@@ -1,89 +1,135 @@
-# Audio Score - Audio to Sheet Music
+# Audio Score — Audio to Sheet Music
 
-A shared [kiokuflow](https://github.com/takeshy/kiokuflow) and kiokuflow-desktop plugin that converts audio files into sheet music using ML-based pitch detection. Detected notes are rendered on a musical staff with playback support.
+A shared [kiokuflow](https://github.com/takeshy/kiokuflow) and `kiokuflow-desktop` plugin that transcribes audio recordings into playable sheet music using on-device ML pitch detection, with MIDI import and MIDI/text/PDF export.
 
-[Japanese / 日本語](README_ja.md)
+[日本語](README_ja.md)
 
-The Obsidian plugin is maintained in [obsidian-audio-score](https://github.com/takeshy/obsidian-audio-score).
+> Looking for the Obsidian version? See [obsidian-audio-score](https://github.com/takeshy/obsidian-audio-score).
 
 ![Morning.mid on a grand staff with chord names and measure 2 highlighted](docs/images/score.png)
 
 ## Features
 
-- **Two pitch detection models**
-  - **Basic Pitch** (Spotify) — general-purpose polyphonic detection via TensorFlow.js
-  - **Piano Transcription** (ByteDance CRNN) — piano-optimized detection via ONNX Runtime Web WASM with parallel worker inference
-- **Source separation** — Demucs WASM (htdemucs_6s) isolates individual stems (piano, vocals, bass, drums, guitar, other) before analysis
-- **Automatic music analysis** — BPM detection, key signature (Krumhansl-Schmuckler), clef selection, beat quantization
-- **Staff notation rendering** — canvas-based display with note heads, accidentals, ledger lines, and measure bars
-- **Score playback** — hear sampled grand piano with dynamics and natural note releases. Click a measure to start there and follow the highlight as the score plays.
-- **MIDI import** — open `.mid` / `.midi` files via file picker, drag & drop, or Drive to display as sheet music
-- **Export** — MIDI (save to Drive or download), PDF, plain text score, stem WAV download
-- **Offline chord names** — identify common triads and seventh chords from sounding notes. Saved chord labels take precedence.
-- **AI chord analysis** — opt in to send score text to the host AI after analysis
-- **Bilingual UI** — English and Japanese
+- **Two pitch detection models:** **Basic Pitch** (Spotify, TensorFlow.js) for general polyphonic audio, and **Piano Transcription** (ByteDance CRNN, ONNX Runtime Web WASM with parallel workers) for piano recordings.
+- **Source separation:** Isolate piano, vocals, bass, drums, guitar, or other instruments with **Demucs WASM** (`htdemucs_6s`) before transcribing or downloading stems as WAV.
+- **Automatic music analysis & staff notation:** Detects BPM, key signature (Krumhansl-Schmuckler), clef, and beat quantization, and renders treble, bass, or grand staff notation with chord names, simplified ties, zoom, and auto-scroll.
+- **Sampled piano playback:** Click **Play** or any measure to hear sampled grand piano with dynamics and natural releases while the active measure is highlighted.
+- **MIDI import & multi-format export:** Open `.mid` / `.midi` files from Drive, file picker, or drag-and-drop; export `.audioscore`, MIDI (Save to Drive / Workspace or Download), PDF, plain text, or stem WAV.
+- **Chord analysis:** Identifies common triads and seventh chords offline (preserving saved labels), with optional host **AI chord analysis** (off by default).
+- **Bilingual UI:** English and Japanese.
 
 ## Installation
 
-1. Go to **Settings > Plugins** in kiokuflow, or open the Plugin manager in kiokuflow-desktop 0.8.1+
-2. Enter `takeshy/hub-audio-score`
-3. Click **Install**
+1. Open **Settings → Plugins** in `kiokuflow`, or open the **Plugin manager** in `kiokuflow-desktop` 0.8.1+.
+2. Enter `takeshy/hub-audio-score`.
+3. Select **Install**.
 
-Both hosts use the same GitHub Release. kiokuflow loads `main.js`. kiokuflow-desktop applies `patches/kiokuflow-desktop.patch` to read and write files in the active Workspace. The manifest maps both the current `kiokuflow-desktop` host ID and the legacy `gemihub-desktop` host ID to the same patch.
+> Both hosts share the same GitHub Release: `kiokuflow` loads `main.js`, while `kiokuflow-desktop` applies `patches/kiokuflow-desktop.patch` to read and write files in the active Workspace (the manifest maps both `kiokuflow-desktop` and legacy `gemihub-desktop` to the same patch). For manual local deployment, see [Development](#development) at the end.
 
-## Usage
+## Quick start
 
-1. Open **Plugins → Audio Score**. In the right sidebar, choose **Load Audio File** or drop an audio or MIDI file into the dashed box.
+### 1. Open an audio or MIDI file
+
+Open **Plugins → Audio Score**. In the right sidebar, select **Load Audio File**, pick an audio file from Drive, or drop an audio or MIDI file inside the dashed area.
 
 ![Load Audio File button and drop area](docs/images/before_open.png)
 
-2. Select an audio file in Drive to show the tempo, source separation and model controls in the sidebar.
+Selecting an audio file reveals the tempo, source separation, transcription options, and model controls in the sidebar:
 
 ![Tempo, source separation, transcription options and model selection for Morning.wav](docs/images/after_open.png)
 
-3. Open the audio file to listen to the original recording in the player alongside the controls.
+Opening the file in the main pane lets you listen to the original recording in the audio player alongside the analysis controls:
 
 ![KiokuFlow audio player with the analysis panel in the right sidebar](docs/images/opened.png)
 
-4. To transcribe one instrument, run **Source Separation**. Selecting **Piano** switches the model to **Piano Transcription**. You can download each stem as a WAV file.
+### 2. Separate instruments (optional) & transcribe
+
+- **Isolate one instrument:** Run **Source Separation** (Demucs) to split the mix into stems. Selecting **Piano** automatically switches the model to **Piano Transcription**, and any stem can be downloaded as a WAV file.
 
 ![Piano stem selected with the Piano Transcription model](docs/images/separated.png)
 
-5. Select a model and click **Analyze**. This example uses **Basic Pitch** on the original recording. Use **Cancel** to stop analysis or separation. Changing the source also cancels the current job.
+- **Transcribe:** Choose a model (for example **Basic Pitch** on the original mix) and select **Analyze**. Use **Cancel** to stop processing—switching the source file also cancels the active job.
 
 ![Pitch detection progress and Cancel button in Basic Pitch](docs/images/analyzing.png)
 
-6. When Audio Score detects notes, it saves a new `.audioscore` file and adds a number if the name is taken. Open the saved file to see the score in the main view as shown below. If the main view is unavailable, the score appears in the sidebar. Choose **Play** to start at the beginning or click a measure to start there. You can also export PDF or text.
+### 3. Play, view, and export
 
-   AI chord analysis is off by default. Enabling it in Audio Score settings sends the transcribed score text to the host model after analysis. The host may charge for this request. The audio stays local. Desktop also respects **Use AI features**.
+When transcription finishes, Audio Score saves a new `.audioscore` file (adding a numbered suffix if the name exists). Open it to view the score in the main pane (or in the sidebar if the main view is unavailable).
 
 ![Playing the score transcribed from Morning.wav with the current measure highlighted](docs/images/analyzed.png)
 
-7. Click **MIDI** to save a new file to Drive (the active Workspace on Desktop) or download it. Imported MIDI is exported as an exact copy with a `_copy` suffix. The score viewer uses tempo and meter changes and shows ties across measures. Playback uses piano samples. Original instruments, controllers and tracks are preserved in the copy.
+#### Playback & reading the score
+
+- **Play:** Select **Play** to start from bar 1, or click any measure on the staff to start there. The active measure is highlighted.
+- **Staff layout:** Wide-range pieces use a grand staff split at middle C (C4). Dense measures expand automatically, with bar numbers and chord names above the staff.
+- **Zoom & scroll:** Use **− / +** to zoom, click the percentage to reset to 100%, and turn off **Follow** to read ahead while listening.
+- **Simplify (on by default):** Shortens overlapping notes at the next attack on the same staff to reduce ties. Turn it off to see the original written durations and ties. Applies to the on-screen staff and PDF export only—playback, saved scores, and MIDI export stay unchanged.
+- **AI chord analysis (off by default):** Enabling this in Audio Score settings sends only the transcribed score text (never the audio) to the host AI model after analysis. Usage may incur host AI charges. On Desktop, it also requires **Use AI features** to be enabled.
+
+#### Exporting MIDI, PDF, text & using MuseScore Studio
+
+You can export **PDF** or **Text**, or click **MIDI** to save a new MIDI file to Drive (active Workspace on Desktop) or download it:
+
+- Imported MIDI files preserve tempo and meter changes, display ties across barlines, and export as an exact copy with a `_copy` suffix (retaining original instruments, controllers, and tracks; playback in Audio Score uses piano samples).
 
 ![MIDI export dialog with Save to Drive and Download buttons](docs/images/midi.png)
 
-8. Open the exported MIDI in [MuseScore Studio](https://musescore.org/) for beautifully engraved notation and high-quality piano playback. Audio Score is designed to be used together with MuseScore Studio for the best results
+Open the exported MIDI in [MuseScore Studio](https://musescore.org/) for engraved notation and high-quality piano playback—Audio Score is designed to pair cleanly with MuseScore Studio.
 
 ![A different MIDI file open in MuseScore Studio](docs/images/muse_score_studio.png)
 
-### Separation and transcription options
+### 4. Separation & transcription options
 
-Under **Keep tracks**, select all six tracks or one instrument. Keeping one track reduces memory and temporary storage for the results. Demucs still computes all six tracks. Enable **Analyze after separation** to transcribe the selected instrument, or piano if you kept all six. Select **Original** to listen to or transcribe the full recording again.
+- **Keep tracks (Source Separation):** Keep all six tracks or a single instrument to reduce memory and temporary storage (Demucs still computes all six stems internally). Enable **Analyze after separation** to transcribe the selected track (or piano if keeping all six). Select **Original** to return to the full mix.
+- **Transcription options:** Adjust key, meter, pitch range, minimum note duration, minimum amplitude, and note timing (**As played**, 16th, or 32nd-note grid by default). While the audio stays open, clicking **Analyze** after changing these options or BPM reuses the already detected notes. Changing the model or sensitivity reruns detection (Basic Pitch and Piano Transcription have separate thresholds).
+- **Piano Transcription:** Uses detected sustain pedal and each note's decay to estimate durations, starting a new note when the same key is struck again. To update a saved score, re-analyze the original recording.
+- **Tempo tracking:** Tempo is fixed by default. With automatic BPM, enable **Follow tempo** to estimate tempo per measure and save changes in both the score and MIDI. Enter a BPM to lock it.
 
-Open **Transcription options** to adjust key, meter, pitch range, minimum note duration and amplitude. Keep the original onset times or snap them to sixteenth or thirty-second notes (default). While the audio stays open, choosing **Analyze** again after these edits or a BPM change reuses the detected notes. Changing the model or its sensitivity runs detection again. Basic Pitch and Piano Transcription have separate thresholds.
+## Settings
 
-**Piano Transcription** uses the detected sustain pedal and the sound of each note to estimate how long it rings. Striking the same key again starts a new note. To update a saved score, analyze the original recording again.
+| Setting | Default | Description |
+| --- | --- | --- |
+| Analysis Model | Basic Pitch | **Basic Pitch** (general) or **Piano Transcription** (piano) |
+| Onset Threshold | `0.5` | Note onset sensitivity, Basic Pitch only (`0`–`1`) |
+| Frame Threshold | `0.3` | Note presence sensitivity, Basic Pitch only (`0`–`1`) |
+| Piano onset / frame thresholds | `0.3` / `0.1` | Attack and sustain sensitivity for Piano Transcription |
+| Min Note Duration | `0.03s` | Filter out notes shorter than this duration |
+| Beats Per Measure | `4` | Time signature numerator |
+| Beat Unit | `4` | Time signature denominator |
+| BPM Override | `0` | `4`–`300` BPM, or `0` for automatic detection |
+| Pitch Range | All | All / Cut Bass (C3+) / Melody Only (C4–C7) |
+| Min Amplitude | `0` | Amplitude threshold (`0` = off) |
+| Keep tracks | All six tracks | Keep all six tracks or one instrument |
+| AI chord analysis | Off | Send score text to the configured host AI model |
 
-Tempo is fixed by default. With automatic BPM, enable **Follow tempo** to estimate tempo per measure and save changes in both the score and MIDI. Enter a BPM to lock the tempo.
+## External assets & caching
 
-## Reading the score
+Audio and scores stay on your device (unless you opt in to host AI chord analysis, which sends only score text). External assets are downloaded on first use and cached locally in IndexedDB:
 
-Scores spanning low and high registers use a grand staff split at middle C (C4). Dense measures get more space, with bar numbers and chord names above the staff. Use **− / +** to zoom and select the percentage to reset to 100%. Turn **Follow** off to read ahead while listening.
+| Asset | Approx. size | Source | Notes |
+| --- | --- | --- | --- |
+| Salamander Grand Piano samples | ~2 MB | `tonejs.github.io` (via KiokuFlow asset API) | Downloaded on first playback and cached offline across scores. Falls back to a synthesized tone if unavailable. No score or audio is sent to the host. |
+| Basic Pitch model & TensorFlow.js | ~10 MB | Public CDNs | General-purpose pitch detection. |
+| `demucs_onnx_simd.wasm` | ~5 MB | Google Cloud Storage | Demucs WASM binary (ORT minimal, SIMD). |
+| `htdemucs_6s.ort.gz` | ~63 MB | Google Cloud Storage | Demucs model weights (gzip ORT FlatBuffer). |
+| `piano_transcription.ort.gz` | ~134 MB | Google Cloud Storage | Piano Transcription model (gzip ORT FlatBuffer). |
 
-**Simplify** is on by default. It shortens overlapping notes at the next attack on the same staff to reduce ties. Turn it off to see the original written durations and ties. This setting also applies to the PDF. Playback, saved scores and MIDI exports stay unchanged.
+Piano samples are [Salamander Grand Piano by Alexander Holm](https://github.com/Tonejs/audio/blob/master/salamander/README) ([CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)). Playback adjusts pitch, level, and release locally.
 
-## Architecture
+## Architecture & analysis pipeline
+
+### Analysis pipeline
+
+1. **Decode** — Web Audio API decodes the input file
+2. **Separate** *(optional)* — Demucs isolates the selected stem
+3. **Detect** — Basic Pitch or Piano Transcription extracts notes
+4. **BPM** — Estimate tempo from inter-onset intervals and strengths
+5. **Quantize** — Keep onset times or snap to a 16th- or 32nd-note grid
+6. **Key** — Krumhansl-Schmuckler algorithm on pitch classes weighted by duration and amplitude
+7. **Measures** — Partition notes by time signature and downbeat offset
+8. **Render** — Draw on a canvas staff with proper notation
+
+### Source structure
 
 ```
 src/
@@ -105,84 +151,38 @@ src/
 │   ├── ScorePanel.tsx                # Sidebar panel (controls + results)
 │   ├── MainView.tsx                  # Main view (staff rendering)
 │   ├── SettingsPanel.tsx             # Settings dialog
-│   ├── ScoreRenderer.ts             # Canvas-based staff renderer
-│   └── pdfExport.ts                 # PDF generation via jsPDF
+│   ├── ScoreRenderer.ts              # Canvas-based staff renderer
+│   └── pdfExport.ts                  # PDF generation via jsPDF
 └── storage/
     └── idb.ts                        # IndexedDB cache (models, temp data)
 ```
-
-## Analysis Pipeline
-
-1. **Decode** — Web Audio API decodes the input file
-2. **Separate** (optional) — Demucs isolates the selected stem
-3. **Detect** — Basic Pitch or Piano Transcription extracts notes
-4. **BPM** — estimate tempo from intervals between attacks and their strengths
-5. **Quantize** — keep onset times or snap to a sixteenth or thirty-second note grid
-6. **Key** — Krumhansl-Schmuckler algorithm on pitch classes weighted by duration and amplitude
-7. **Measures** — partition notes by time signature and downbeat offset
-8. **Render** — draw on canvas staff with proper notation
-
-## Settings
-
-| Setting | Default | Description |
-|---|---|---|
-| Analysis Model | Basic Pitch | Basic Pitch (general) or Piano Transcription (piano) |
-| Onset Threshold | 0.5 | Note onset sensitivity, Basic Pitch only (0-1) |
-| Frame Threshold | 0.3 | Note presence sensitivity, Basic Pitch only (0-1) |
-| Min Note Duration | 0.03s | Filter out notes shorter than this |
-| Beats Per Measure | 4 | Time signature numerator |
-| Beat Unit | 4 | Time signature denominator |
-| BPM Override | 0 | 4–300 BPM, or 0 for automatic detection |
-| AI chord analysis | Off | Send score text to the configured host model |
-| Pitch Range | All | all / cut bass (C3+) / melody only (C4-C7) |
-| Min Amplitude | 0 | Amplitude threshold (0 = off) |
-| Keep tracks | All six tracks | Keep all tracks or one instrument |
-| Piano onset and frame thresholds | 0.3 / 0.1 | Attack and sustain sensitivity |
-
-## External Assets
-
-On first score playback, the plugin downloads about 2 MB of piano samples from `tonejs.github.io` through the KiokuFlow asset API. The samples are stored in IndexedDB on this device for offline reuse across scores. If they are unavailable, playback uses a synthesized tone. Playback sends no score or recording to the sample host.
-
-The recordings are [Salamander Grand Piano by Alexander Holm](https://github.com/Tonejs/audio/blob/master/salamander/README) ([CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)). Playback adjusts pitch, level and release.
-
-Large model files are hosted on GCS and downloaded on first use, then cached in IndexedDB.
-
-| Asset | Size | Description |
-|---|---|---|
-| `demucs_onnx_simd.wasm` | ~5 MB | Demucs WASM binary (ORT minimal, SIMD) |
-| `htdemucs_6s.ort.gz` | ~63 MB | Demucs model weights (gzip ORT FlatBuffer) |
-| `piano_transcription.ort.gz` | ~134 MB | Piano transcription model (gzip ORT FlatBuffer) |
-
-Basic Pitch model (~10 MB) and TensorFlow.js are loaded from public CDNs.
 
 ## Development
 
 ```bash
 npm install
 npm run dev      # Watch mode
-npm run build    # Type-check + production bundle
+npm run build    # Type-check + production bundle + desktop patch
 npm test         # Run vitest
 ```
 
-### Deploy
+### Manual local deploy
 
 ```bash
 cp main.js styles.css manifest.json ~/pkg/kiokuflow/data/plugins/audio-score/
 ```
 
-## Third-Party Licenses
-
-This plugin uses the following third-party models and libraries:
+## Third-party licenses
 
 | Component | Author | Code License | Model/Weights License |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | [Basic Pitch](https://github.com/spotify/basic-pitch) | Spotify | Apache 2.0 | Apache 2.0 |
 | [Piano Transcription](https://github.com/bytedance/piano_transcription) | ByteDance | MIT | CC BY 4.0 |
 | [Demucs / htdemucs](https://github.com/adefossez/demucs) | Meta (Facebook Research) | MIT | Research use only |
 | [ONNX Runtime Web](https://github.com/microsoft/onnxruntime) | Microsoft | MIT | — |
 | [TensorFlow.js](https://github.com/tensorflow/tfjs) | Google | Apache 2.0 | — |
 
-**Note:** The Demucs model weights (htdemucs_6s) are trained on MUSDB18-HQ and are intended for research purposes only. The Piano Transcription model weights are licensed under CC BY 4.0 and require attribution to ByteDance.
+**Note:** The Demucs model weights (`htdemucs_6s`) are trained on MUSDB18-HQ and are intended for research purposes only. The Piano Transcription model weights are licensed under CC BY 4.0 and require attribution to ByteDance.
 
 ## License
 
