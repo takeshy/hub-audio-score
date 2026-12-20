@@ -1,6 +1,26 @@
 declare const __KIOKUFLOW_DESKTOP__: boolean;
+export const isDesktop = typeof __KIOKUFLOW_DESKTOP__ !== "undefined" && __KIOKUFLOW_DESKTOP__;
+
+export interface SourceFile {
+  id: string;
+  name: string;
+  mimeType?: string;
+}
+
+const audioTypes = new Map([
+  ["mp3", "audio/mpeg"], ["wav", "audio/wav"], ["ogg", "audio/ogg"], ["flac", "audio/flac"],
+  ["aac", "audio/aac"], ["m4a", "audio/mp4"], ["webm", "audio/webm"], ["wma", "audio/x-ms-wma"],
+]);
+
+/** Web defaults to text/plain when returning to a track opened outside our picker. */
+export function audioType(name: string) {
+  return audioTypes.get(name.match(/\.([a-z0-9]+)$/i)?.[1].toLowerCase() ?? "");
+}
+export const scoreExtension = /\.(audioscore|midi?)$/i;
+export const supportedFile = (name: string) => !!audioType(name) || scoreExtension.test(name);
 
 interface DesktopWorkspaceFiles {
+  inventory?(): Promise<{ path: string }[]>;
   read(path: string): Promise<string>;
   create(path: string, content: string | ArrayBuffer): Promise<void>;
   update(path: string, content: string | ArrayBuffer): Promise<void>;
@@ -12,12 +32,15 @@ interface DesktopPluginAPI {
 }
 
 export function adaptPluginAPI<T>(input: T): T {
-  if (!__KIOKUFLOW_DESKTOP__) return input;
+  if (!isDesktop) return input;
   const api = input as T & DesktopPluginAPI;
   const files = api.workspaceFiles;
   if (!files) throw new Error("Audio Score requires kiokuflow-desktop 0.8.1 or newer.");
   return Object.assign(api, {
     drive: {
+      // Only enumerate the workspace on an explicit picker request.
+      listFiles: files.inventory && (async () => (await files.inventory!())
+        .map(({ path }) => ({ id: path, name: path }))),
       // inventory() hashes the whole workspace. Only probe the target name.
       async exists(path: string) {
         try {
@@ -48,7 +71,7 @@ export function decodeWorkspaceContent(content: string): ArrayBuffer {
 }
 
 export async function readPluginBinary(api: { drive: { readFile?(path: string): Promise<string> } }, path: string): Promise<ArrayBuffer> {
-  if (!__KIOKUFLOW_DESKTOP__) {
+  if (!isDesktop) {
     if (path.startsWith("new:") && api.drive.readFile) {
       const content = await api.drive.readFile(path);
       return decodeWorkspaceContent(content.startsWith("data:") ? content : `data:;base64,${content}`);
@@ -61,11 +84,11 @@ export async function readPluginBinary(api: { drive: { readFile?(path: string): 
   return decodeWorkspaceContent(await api.drive.readFile(path));
 }
 
-export const audioScoreMainViewLocation: "sidebar" | "main" = __KIOKUFLOW_DESKTOP__ ? "sidebar" : "main";
+export const audioScoreMainViewLocation: "sidebar" | "main" = isDesktop ? "sidebar" : "main";
 
 /** Desktop currently exposes the model callback even when AI is disabled. */
 export function hostAllowsAI(): boolean {
-  if (!__KIOKUFLOW_DESKTOP__) return true;
+  if (!isDesktop) return true;
   try {
     return localStorage.getItem("llm-hub:aiEnabled") !== "false";
   } catch {

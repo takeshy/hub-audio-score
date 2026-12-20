@@ -10,11 +10,11 @@
 
 ## 主な機能
 
-- **2 種類のピッチ検出モデル：** 汎用ポリフォニック検出の **Basic Pitch**（Spotify / TensorFlow.js）と、ピアノ録音向けの **Piano Transcription**（ByteDance CRNN / ONNX Runtime Web WASM・並列ワーカー推論対応）。
+- **2 種類のピッチ検出モデル：** オフラインでポリフォニック採譜ができる同梱の **Basic Pitch**（Spotify / TensorFlow.js）と、ピアノ録音向けの **Piano Transcription**（ByteDance CRNN / ONNX Runtime Web WASM・並列ワーカー推論対応）。
 - **音源分離：** **Demucs WASM**（`htdemucs_6s`）で楽曲をピアノ・ボーカル・ベース・ドラム・ギター・その他に分離し、特定パートの採譜や WAV ダウンロードができます。
 - **自動音楽解析と五線譜表示：** BPM・調号（Krumhansl-Schmuckler）・音部記号・拍子量子化を自動で処理し、大譜表・コード名・簡略譜・拡大縮小・再生追従付きで描画します。
 - **ピアノ音源での再生：** **再生** または小節クリックでグランドピアノ音源（強弱・自然な余韻付き）を再生し、再生中の小節をハイライトします。
-- **MIDI 読み込みと各種書き出し：** Drive・ファイル選択・ドラッグ＆ドロップから `.mid` / `.midi` を読み込み可能。`.audioscore`、MIDI（Drive / ワークスペース保存またはダウンロード）、PDF、テキスト、ステム WAV の書き出しに対応しています。
+- **MIDI 読み込みと各種書き出し** — Drive・ワークスペース・端末から MIDI や保存済みの楽譜を読み込めます。MIDI・PDF・テキスト・分離したパートの WAV は保存またはダウンロードできます。
 - **コード分析：** 同時に鳴る音から三和音・七の和音をオフラインで判定（保存済みラベル優先）。オプションでホスト AI による **AI コード分析** も利用できます（既定オフ）。
 - **多言語 UI：** 日本語・英語対応。
 
@@ -28,11 +28,15 @@
 
 ## 使い方
 
-### 1. オーディオまたは MIDI を開く
+### 1. オーディオ・MIDI・保存済みの楽譜を開く
 
-**プラグイン → Audio Score** を開きます。右サイドバーの **オーディオファイルを読み込む** を押すか、Drive から選ぶか、点線の枠にオーディオファイルや MIDI をドロップします。
+**プラグイン → Audio Score** を開きます。右サイドバーの **使い方** から、図解付きのガイドをオフラインで読めます。画像を押すと拡大できます。
 
-![オーディオファイルの読み込みボタンとドロップ領域](docs/images/before_open-ja.png)
+- **Drive から開く** または **ワークスペースから開く** でファイル名やフォルダ名を検索できます。ファイルの右クリックメニューに対応した Desktop では、ワークスペース内のファイルを右クリックして **Audio Score で開く** こともできます。
+- **端末から開く** でファイルを選ぶか、点線の枠にドロップします。オーディオ・MIDI・`.audioscore` を読み込めます。MIDI と保存済みの楽譜はすぐに再生・書き出しできます。
+- パネルのファイル名を押すと、その曲の操作に戻ります。別のノートを開いても直前の曲が選択されたままになります。
+
+![Drive と端末のファイル選択ボタンとドロップ領域](docs/images/before_open-ja.png)
 
 Drive のオーディオファイルを選ぶと、右サイドバーに BPM 指定・音源分離・採譜の調整・解析モデルの操作パネルが表示されます。
 
@@ -48,7 +52,7 @@ Drive のオーディオファイルを選ぶと、右サイドバーに BPM 指
 
 ![分離後に Piano を選択し、解析モデルが Piano Transcription に切り替わった状態](docs/images/separated-ja.png)
 
-- **採譜を実行する：** 解析モデルを選び（下図では原曲を **Basic Pitch** で解析）、**解析** を押します。**中止** で解析や音源分離を止められます（対象ファイルを切り替えても中止されます）。
+- **採譜を実行する：** 解析モデルを選び（下図では原曲を **Basic Pitch** で解析）、**解析** を押します。ファイルを切り替えたりサイドバーを閉じたりしても解析や音源分離は続きます。**中止** で処理を止めます。ファイル名の横の **×** で曲を閉じると、処理が止まり、読み込んだ音源も解放されます。
 
 ![Basic Pitch のピッチ検出の進捗と中止ボタン](docs/images/analyzing-ja.png)
 
@@ -68,7 +72,7 @@ Drive のオーディオファイルを選ぶと、右サイドバーに BPM 指
 
 #### MIDI・PDF・テキストの書き出しと MuseScore Studio 連携
 
-**PDF** や **テキスト** に書き出せるほか、**MIDI** から Drive（Desktop では現在のワークスペース）への新規保存またはダウンロードを選べます。
+**MIDI**・**PDF**・**テキスト**・分離したパートの **WAV** は、Drive（Desktop では現在のワークスペース）への新規保存と端末へのダウンロードを選べます。保存先は元のフォルダが分かる場合はそのフォルダ、端末から取り込んだ場合はルートです。同名ファイルがある場合は連番が付きます。
 
 - 読み込んだ MIDI はテンポ・拍子変更や小節をまたぐタイを楽譜表示に反映し、書き出し時はファイル名に `_copy` を付けて元の音色・コントローラー情報・トラック構成をそのまま保持します（Audio Score 内での再生にはピアノ音源を使用します）。
 
@@ -104,13 +108,13 @@ Drive のオーディオファイルを選ぶと、右サイドバーに BPM 指
 
 ## 外部アセットとキャッシュ
 
-オーディオや楽譜は端末内で処理します（AI コード分析を有効にした場合のみ楽譜テキストをホスト AI へ送信します）。外部アセットは初回利用時にダウンロードし、端末の IndexedDB にキャッシュします。
+Basic Pitch と TensorFlow.js、ワーカーの JavaScript、図解ガイドは同梱しています。端末の録音は初回からオフラインで採譜できます。オーディオは端末内で処理し、楽譜はホスト経由で保存します。AI コード分析を有効にした場合は楽譜テキストをホスト AI に送信します。以下のアセットは初回利用時に取得し、IndexedDB にキャッシュします。WASM は使用前に毎回 `manifest.json` の SHA-256 と照合します。
 
 | アセット | 目安サイズ | 取得元 | 備考 |
 | --- | --- | --- | --- |
 | Salamander Grand Piano 音源 | 約 2 MB | `tonejs.github.io`（KiokuFlow アセット API 経由） | 初回再生時に取得し、以降は別の曲もオフラインで再利用。取得不可時は合成音で再生。楽譜や録音を外部送信しません。 |
-| Basic Pitch モデル & TensorFlow.js | 約 10 MB | 公開 CDN | 汎用ピッチ検出用。 |
-| `demucs_onnx_simd.wasm` | 約 5 MB | Google Cloud Storage | Demucs WASM バイナリ（ORT minimal, SIMD）。 |
+| `ort-wasm-simd-threaded.wasm` | 約 12 MB | jsDelivr | ピアノ専用モデルの実行用。 |
+| `demucs_onnx_simd.wasm` | 約 1 MB | Google Cloud Storage | Demucs WASM バイナリ（ORT minimal, SIMD）。 |
 | `htdemucs_6s.ort.gz` | 約 63 MB | Google Cloud Storage | Demucs モデル重み（gzip ORT FlatBuffer）。 |
 | `piano_transcription.ort.gz` | 約 134 MB | Google Cloud Storage | ピアノ転写モデル（gzip ORT FlatBuffer）。 |
 
@@ -137,7 +141,7 @@ src/
 ├── types.ts                          # 共有型定義 (DetectedNote, ScoreData 等)
 ├── i18n.ts                           # 国際化 (en/ja)
 ├── core/
-│   ├── basicPitchDetector.ts         # Spotify basic-pitch (TF.js CDN)
+│   ├── basicPitchDetector.ts         # 同梱の Spotify Basic Pitch と TensorFlow.js
 │   ├── pianoTranscriptionService.ts  # ByteDance CRNN (ORT Web WASM)
 │   ├── demucsService.ts              # Demucs WASM 音源分離
 │   ├── musicTheory.ts                # BPM、調、量子化、小節分割
@@ -148,11 +152,13 @@ src/
 │   ├── scoreParser.ts                # スコアテキスト形式パーサ
 │   └── player.ts                     # Web Audio 再生
 ├── ui/
+│   ├── Workspace.tsx                 # ファイル選択とバックグラウンド解析
+│   ├── Guide.tsx                     # オフライン図解ガイド
 │   ├── ScorePanel.tsx                # サイドバーパネル（操作 + 結果）
 │   ├── MainView.tsx                  # メインビュー（五線譜レンダリング）
 │   ├── SettingsPanel.tsx             # 設定ダイアログ
 │   ├── ScoreRenderer.ts              # Canvas ベース楽譜レンダラ
-│   └── pdfExport.ts                  # jsPDF による PDF 生成
+│   └── pdfExport.ts                  # pdf-lib による PDF 生成
 └── storage/
     └── idb.ts                        # IndexedDB キャッシュ（モデル、一時データ）
 ```
@@ -176,6 +182,7 @@ cp main.js styles.css manifest.json ~/pkg/kiokuflow/data/plugins/audio-score/
 
 | コンポーネント | 作者 | コードライセンス | モデル/重みライセンス |
 | --- | --- | --- | --- |
+| [pdf-lib](https://pdf-lib.js.org/) | Andrew Dillon | MIT | — |
 | [Basic Pitch](https://github.com/spotify/basic-pitch) | Spotify | Apache 2.0 | Apache 2.0 |
 | [Piano Transcription](https://github.com/bytedance/piano_transcription) | ByteDance | MIT | CC BY 4.0 |
 | [Demucs / htdemucs](https://github.com/adefossez/demucs) | Meta (Facebook Research) | MIT | 研究目的のみ |

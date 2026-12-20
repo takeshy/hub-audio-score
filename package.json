@@ -1,6 +1,6 @@
 {
   "name": "hub-audio-score",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "Audio to sheet music plugin for kiokuflow and kiokuflow-desktop - ML-based pitch detection with staff notation rendering",
   "main": "main.js",
   "scripts": {
@@ -26,6 +26,10 @@
     "@types/react": "^19.2.2",
     "@types/react-dom": "^19.2.2",
     "esbuild": "^0.28.1",
+    "jsdom": "^26.1.0",
+    "onnxruntime-web": "1.21.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
     "typescript": "^5.0.0",
     "vitest": "^4.1.10"
   },
@@ -35,6 +39,7 @@
   },
   "dependencies": {
     "@spotify/basic-pitch": "^1.0.1",
-    "jspdf": "^4.2.1"
+    "@tensorflow/tfjs": "3.21.0",
+    "pdf-lib": "^1.17.1"
   }
 }

@@ -4,6 +4,14 @@ export interface OutputDrive {
   createFile(name: string, content: string | ArrayBuffer): Promise<{ id: string; name: string }>;
 }
 
+/** Keep the host's relative source folder. Device imports have no folder. */
+export function outputBase(path: string, stem?: string | null): string {
+  const parts = path.replace(/\\/g, "/").split("/");
+  const name = parts.pop()!.replace(/\.[^.]+$/, "").replace(/[<>:"|?*]/g, "_") || "score";
+  const safe = parts.every(part => part && part !== "." && part !== ".." && !part.includes(":"));
+  return [...(safe ? parts : []), name + (stem ? "_" + stem : "")].join("/");
+}
+
 // Both hosts implement create as an upsert. Serialize our own name checks and
 // writes, including rapid clicks before the host has published the first file.
 let pending = Promise.resolve();

@@ -3,11 +3,11 @@
  * Renders one A4 page at a time, reusing a bounded canvas.
  */
 
-import { jsPDF } from "jspdf";
+import { PDFDocument, PDFPage } from "pdf-lib";
 import { pageSystems } from "./scoreLayout";
 import { ScoreData } from "../types";
 import { renderSystems, getSystemLayouts, RenderOptions } from "./ScoreRenderer";
-import type { ChordAnnotation } from "../core/aiService";
+import type { ChordAnnotation } from "../types";
 
 /** A4 dimensions in mm */
 const A4_W = 210;
@@ -26,14 +26,14 @@ const TITLE_HEIGHT = 12;
 const TARGET_DPI = 150;
 
 /**
- * Export the score as an A4 PDF and trigger download.
+ * Render printable A4 pages, leaving the destination up to the caller.
  */
 export async function exportScorePdf(
   score: ScoreData,
   title: string,
   chordAnnotations?: ChordAnnotation[],
   simplify = true,
-): Promise<void> {
+): Promise<ArrayBuffer> {
   // Printable area in mm
   const printW = A4_W - MARGIN_LEFT - MARGIN_RIGHT; // 190mm
   const printH = A4_H - MARGIN_TOP - MARGIN_BOTTOM; // 267mm
@@ -59,29 +59,39 @@ export async function exportScorePdf(
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("Cannot create canvas context");
 
-  const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4", compress: true });
-  if (title) {
-    const image = renderTitleImage(title, canvas.width, TARGET_DPI);
-    pdf.addImage(image.toDataURL("image/png"), "PNG", MARGIN_LEFT, MARGIN_TOP,
-      printW, printW * image.height / image.width);
+  const pdf = await PDFDocument.create();
+  const points = (mm: number) => mm * 72 / 25.4;
+  const pageSize: [number, number] = [points(A4_W), points(A4_H)];
+
+  // Embed each raster immediately so decoded pixels need not stay in memory
+  // until the entire document is serialized. PDF coordinates start at the bottom.
+  async function addImage(page: PDFPage, image: HTMLCanvasElement, topMm: number) {
+    const png = await pdf.embedPng(image.toDataURL("image/png"));
+    await png.embed();
+    const width = points(printW);
+    const height = width * image.height / image.width;
+    page.drawImage(png, {
+      x: points(MARGIN_LEFT), y: page.getHeight() - points(topMm) - height, width, height,
+    });
   }
+
   for (let first = 0; first < layout.systems.length;) {
-    if (first) pdf.addPage();
+    const sheet = pdf.addPage(pageSize);
+    if (!first && title) {
+      await addImage(sheet, renderTitleImage(title, canvas.width, TARGET_DPI), MARGIN_TOP);
+    }
     const extra = !first && title ? TITLE_HEIGHT + 2 : 0;
     const available = mmToPx(printH - extra);
     const page = pageSystems(layout.systems, first, available);
     const last = page[page.length - 1];
     canvas.height = Math.ceil(last.top + last.height);
     renderSystems(ctx, score, page, renderOpts);
-    pdf.addImage(canvas.toDataURL("image/png"), "PNG", MARGIN_LEFT, MARGIN_TOP + extra,
-      printW, printW * canvas.height / canvas.width);
+    await addImage(sheet, canvas, MARGIN_TOP + extra);
     first += page.length;
   }
   canvas.width = canvas.height = 0;
-
-  // Download
-  const safeName = title.replace(/[^a-zA-Z0-9_\-\u3000-\u9FFF\u3040-\u309F\u30A0-\u30FF]/g, "_") || "score";
-  pdf.save(`${safeName}.pdf`);
+  const bytes = await pdf.save();
+  return bytes.slice().buffer;
 }
 
 /**

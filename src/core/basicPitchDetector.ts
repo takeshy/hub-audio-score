@@ -1,62 +1,21 @@
 /**
  * Pitch detection using Spotify's basic-pitch ML model.
- * TensorFlow.js is loaded dynamically from CDN to avoid bundling.
+ * The browser runtime and model are bundled with the plugin.
  */
 
-import type * as TF from "@tensorflow/tfjs";
+import * as tf from "@tensorflow/tfjs";
 import { BasicPitch, outputToNotesPoly } from "@spotify/basic-pitch";
 import { DetectedNote } from "../types";
 import { midiToNoteName, midiToFrequency } from "./musicTheory";
+import { loadBundledBasicPitch } from "./basicPitch";
 
-// Full tf.js bundle (includes all ops). WASM backend is removed immediately
-// after load to prevent "WebAssembly.instantiate(): Out of memory" crashes.
-const TF_CDN = "https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@3.21.0/dist/tf.js";
-const MODEL_URL = "https://unpkg.com/@spotify/basic-pitch@1.0.1/model/model.json";
+let cachedModel: Promise<BasicPitch> | null = null;
 
-/** Cached promise so concurrent calls don't insert duplicate script tags. */
-let tfLoadPromise: Promise<void> | null = null;
-
-function loadScript(src: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const script = document.createElement("script");
-    script.src = src;
-    script.onload = () => resolve();
-    script.onerror = () => reject(new Error(`Failed to load ${src}`));
-    document.head.appendChild(script);
-  });
+async function createModel() {
+  const model = await loadBundledBasicPitch();
+  await model.model;
+  return model;
 }
-
-/**
- * Load TF.js from CDN, remove WASM backend immediately to prevent OOM,
- * then use WebGL (GPU) or CPU.
- */
-function ensureTfLoaded(): Promise<void> {
-  if (tfLoadPromise) return tfLoadPromise;
-  if ((globalThis as any).tf?.ready) return (globalThis as any).tf.ready();
-  tfLoadPromise = (async () => {
-    await loadScript(TF_CDN);
-    const tf = (globalThis as any).tf;
-    if (!tf) throw new Error("Failed to load TensorFlow.js");
-
-    // Remove WASM backend synchronously before it can start instantiating
-    try { tf.removeBackend("wasm"); } catch { /* not registered */ }
-
-    try {
-      await tf.setBackend("webgl");
-      await tf.ready();
-      return;
-    } catch {
-      console.warn("[audio-score] WebGL backend unavailable, using CPU");
-    }
-    await tf.setBackend("cpu");
-    await tf.ready();
-  })();
-  tfLoadPromise.catch(() => { tfLoadPromise = null; });
-  return tfLoadPromise;
-}
-
-/** Cached BasicPitch instance to avoid re-downloading the model. */
-let cachedModel: BasicPitch | null = null;
 
 /** basic-pitch requires 22050 Hz mono input */
 const TARGET_SR = 22050;
@@ -98,18 +57,14 @@ export async function detectPitchBasicPitch(
   signal?: AbortSignal,
 ): Promise<DetectedNote[]> {
   signal?.throwIfAborted();
-  await ensureTfLoaded();
-  signal?.throwIfAborted();
-
   if (!cachedModel) {
-    const loading = new BasicPitch(MODEL_URL);
-    cachedModel = loading;
-    void loading.model.catch(() => {
-      if (cachedModel === loading) cachedModel = null;
+    cachedModel = createModel().catch(error => {
+      cachedModel = null;
+      throw error;
     });
   }
+  const model = await cachedModel;
 
-  const model = cachedModel;
   const graph = await model.model;
   signal?.throwIfAborted();
   // basic-pitch requires 22050 Hz mono; resample if needed
@@ -170,10 +125,9 @@ export async function detectPitchBasicPitch(
     const start = offset / FRAMES * HOP - MARGIN;
     inputSamples.fill(0);
     inputSamples.set(mono.subarray(Math.max(0, start), start + WINDOW), Math.max(0, -start));
-    const tf = (globalThis as typeof globalThis & { tf: typeof TF }).tf;
     const result = tf.tidy(() => {
       const input = tf.tensor3d(inputSamples, [1, WINDOW, 1]);
-      const outputs = graph.execute(input, ["Identity_1", "Identity_2"]) as TF.Tensor3D[];
+      const outputs = graph.execute(input, ["Identity_1", "Identity_2"]) as tf.Tensor3D[];
       return outputs.map(output => model.unwrapOutput(output));
     });
     try {
@@ -187,7 +141,7 @@ export async function detectPitchBasicPitch(
     }
     if (base + frames.length >= next + BATCH + FRAMES) decode(next + BATCH);
     onProgress?.(Math.min(99, (offset + FRAMES) / count * 100));
-    await new Promise<void>(resolve => setTimeout(resolve, 0));
+    await new Promise<void>(resolve => window.setTimeout(resolve, 0));
   }
   signal?.throwIfAborted();
   if (next < count) decode(count);

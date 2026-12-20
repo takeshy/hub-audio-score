@@ -10,11 +10,11 @@ A shared [kiokuflow](https://github.com/takeshy/kiokuflow) and `kiokuflow-deskto
 
 ## Features
 
-- **Two pitch detection models:** **Basic Pitch** (Spotify, TensorFlow.js) for general polyphonic audio, and **Piano Transcription** (ByteDance CRNN, ONNX Runtime Web WASM with parallel workers) for piano recordings.
+- **Two pitch detection models:** bundled **Basic Pitch** (Spotify, TensorFlow.js) for offline polyphonic transcription, and **Piano Transcription** (ByteDance CRNN, ONNX Runtime Web WASM with parallel workers) for piano recordings.
 - **Source separation:** Isolate piano, vocals, bass, drums, guitar, or other instruments with **Demucs WASM** (`htdemucs_6s`) before transcribing or downloading stems as WAV.
 - **Automatic music analysis & staff notation:** Detects BPM, key signature (Krumhansl-Schmuckler), clef, and beat quantization, and renders treble, bass, or grand staff notation with chord names, simplified ties, zoom, and auto-scroll.
 - **Sampled piano playback:** Click **Play** or any measure to hear sampled grand piano with dynamics and natural releases while the active measure is highlighted.
-- **MIDI import & multi-format export:** Open `.mid` / `.midi` files from Drive, file picker, or drag-and-drop; export `.audioscore`, MIDI (Save to Drive / Workspace or Download), PDF, plain text, or stem WAV.
+- **MIDI import and export** — Open MIDI and saved scores from Drive, the workspace or your device. Save or download MIDI, PDF, text and separated WAV tracks.
 - **Chord analysis:** Identifies common triads and seventh chords offline (preserving saved labels), with optional host **AI chord analysis** (off by default).
 - **Bilingual UI:** English and Japanese.
 
@@ -28,11 +28,15 @@ A shared [kiokuflow](https://github.com/takeshy/kiokuflow) and `kiokuflow-deskto
 
 ## Quick start
 
-### 1. Open an audio or MIDI file
+### 1. Open audio, MIDI or a saved score
 
-Open **Plugins → Audio Score**. In the right sidebar, select **Load Audio File**, pick an audio file from Drive, or drop an audio or MIDI file inside the dashed area.
+Open **Plugins → Audio Score**. The **User guide** in the right sidebar includes offline instructions and screenshots. Click an image to enlarge it.
 
-![Load Audio File button and drop area](docs/images/before_open.png)
+- Choose **Open from Drive** or **Open from workspace** and search by filename or folder. On Desktop versions with a file context menu, right-click a workspace file and select **Open in Audio Score**.
+- Choose **Open from device** or drop a recording, MIDI file or `.audioscore` file into the dashed area. Saved scores and MIDI files open directly for playback and export.
+- Select a filename in the sidebar to return to that source. Opening an unrelated note keeps your last selection.
+
+![Drive and device file pickers and drop area](docs/images/before_open.png)
 
 Selecting an audio file reveals the tempo, source separation, transcription options, and model controls in the sidebar:
 
@@ -48,7 +52,7 @@ Opening the file in the main pane lets you listen to the original recording in t
 
 ![Piano stem selected with the Piano Transcription model](docs/images/separated.png)
 
-- **Transcribe:** Choose a model (for example **Basic Pitch** on the original mix) and select **Analyze**. Use **Cancel** to stop processing—switching the source file also cancels the active job.
+- **Transcribe:** Choose a model (for example **Basic Pitch** on the original mix) and select **Analyze**. Analysis continues when you switch files or hide the sidebar. Choose **Cancel** to stop the job, or **×** beside the filename to close that source and release its audio buffers.
 
 ![Pitch detection progress and Cancel button in Basic Pitch](docs/images/analyzing.png)
 
@@ -68,7 +72,7 @@ When transcription finishes, Audio Score saves a new `.audioscore` file (adding 
 
 #### Exporting MIDI, PDF, text & using MuseScore Studio
 
-You can export **PDF** or **Text**, or click **MIDI** to save a new MIDI file to Drive (active Workspace on Desktop) or download it:
+Choose **MIDI**, **PDF**, **Text** or a separated track’s **WAV** button, then save to Drive (the active workspace on Desktop) or download to your device. Host saves use the source folder when available, or the root for device imports. If a name is already taken, Audio Score adds a number.
 
 - Imported MIDI files preserve tempo and meter changes, display ties across barlines, and export as an exact copy with a `_copy` suffix (retaining original instruments, controllers, and tracks; playback in Audio Score uses piano samples).
 
@@ -104,13 +108,13 @@ Open the exported MIDI in [MuseScore Studio](https://musescore.org/) for engrave
 
 ## External assets & caching
 
-Audio and scores stay on your device (unless you opt in to host AI chord analysis, which sends only score text). External assets are downloaded on first use and cached locally in IndexedDB:
+Basic Pitch, TensorFlow.js, the worker scripts and the illustrated guide ship with the plugin. You can transcribe a device recording offline. Audio processing runs locally. Scores are saved through the host, and optional AI chord analysis sends score text to the host AI. Additional assets are fetched on first use and cached in IndexedDB. Both WASM binaries are checked against the SHA-256 digests in `manifest.json` before every use.
 
 | Asset | Approx. size | Source | Notes |
 | --- | --- | --- | --- |
 | Salamander Grand Piano samples | ~2 MB | `tonejs.github.io` (via KiokuFlow asset API) | Downloaded on first playback and cached offline across scores. Falls back to a synthesized tone if unavailable. No score or audio is sent to the host. |
-| Basic Pitch model & TensorFlow.js | ~10 MB | Public CDNs | General-purpose pitch detection. |
-| `demucs_onnx_simd.wasm` | ~5 MB | Google Cloud Storage | Demucs WASM binary (ORT minimal, SIMD). |
+| `ort-wasm-simd-threaded.wasm` | ~12 MB | jsDelivr | Runtime for Piano Transcription. |
+| `demucs_onnx_simd.wasm` | ~1 MB | Google Cloud Storage | Demucs WASM binary (ORT minimal, SIMD). |
 | `htdemucs_6s.ort.gz` | ~63 MB | Google Cloud Storage | Demucs model weights (gzip ORT FlatBuffer). |
 | `piano_transcription.ort.gz` | ~134 MB | Google Cloud Storage | Piano Transcription model (gzip ORT FlatBuffer). |
 
@@ -137,7 +141,7 @@ src/
 ├── types.ts                          # Shared types (DetectedNote, ScoreData, etc.)
 ├── i18n.ts                           # Internationalization (en/ja)
 ├── core/
-│   ├── basicPitchDetector.ts         # Spotify basic-pitch via TF.js CDN
+│   ├── basicPitchDetector.ts         # Bundled Spotify Basic Pitch and TensorFlow.js
 │   ├── pianoTranscriptionService.ts  # ByteDance CRNN via ORT Web WASM
 │   ├── demucsService.ts              # Demucs WASM source separation
 │   ├── musicTheory.ts                # BPM, key, quantization, measures
@@ -148,11 +152,13 @@ src/
 │   ├── scoreParser.ts                # Score text format parser
 │   └── player.ts                     # Web Audio playback
 ├── ui/
+│   ├── Workspace.tsx                 # Open files and background analysis
+│   ├── Guide.tsx                     # Offline illustrated guide
 │   ├── ScorePanel.tsx                # Sidebar panel (controls + results)
 │   ├── MainView.tsx                  # Main view (staff rendering)
 │   ├── SettingsPanel.tsx             # Settings dialog
 │   ├── ScoreRenderer.ts              # Canvas-based staff renderer
-│   └── pdfExport.ts                  # PDF generation via jsPDF
+│   └── pdfExport.ts                  # PDF generation via pdf-lib
 └── storage/
     └── idb.ts                        # IndexedDB cache (models, temp data)
 ```
@@ -176,6 +182,7 @@ cp main.js styles.css manifest.json ~/pkg/kiokuflow/data/plugins/audio-score/
 
 | Component | Author | Code License | Model/Weights License |
 | --- | --- | --- | --- |
+| [pdf-lib](https://pdf-lib.js.org/) | Andrew Dillon | MIT | — |
 | [Basic Pitch](https://github.com/spotify/basic-pitch) | Spotify | Apache 2.0 | Apache 2.0 |
 | [Piano Transcription](https://github.com/bytedance/piano_transcription) | ByteDance | MIT | CC BY 4.0 |
 | [Demucs / htdemucs](https://github.com/adefossez/demucs) | Meta (Facebook Research) | MIT | Research use only |

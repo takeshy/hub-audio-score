@@ -8,6 +8,15 @@ export interface Translations {
   // Score panel
   loadFile: string;
   loadFromDrive: string;
+  loadFromWorkspace: string;
+  saveWorkspace: string;
+  saveDrive: string;
+  search: string;
+  noFiles: string;
+  loading: string;
+  guide: string;
+  close: string;
+  openInScore: string;
   orDragDrop: string;
   analyze: string;
   analyzing: string;
@@ -96,12 +105,8 @@ export interface Translations {
   aiError: string;
   // PDF export
   savePdf: string;
-  savePdfSuccess: string;
   // MIDI
   midiExport: string;
-  midiExportSuccess: string;
-  midiSaving: string;
-  midiSaveDrive: string;
   // Main view
   mainViewEmpty: string;
 }
@@ -113,9 +118,18 @@ const en: Translations = {
   textExport: "Text",
   saved: "Saved",
   abort: "Cancel",
-  loadFile: "Load Audio File",
-  loadFromDrive: "Load from Drive",
-  orDragDrop: "or drag & drop an audio file",
+  loadFile: "Open from device",
+  loadFromDrive: "Open from Drive",
+  loadFromWorkspace: "Open from workspace",
+  saveWorkspace: "Save to workspace",
+  saveDrive: "Save to Drive",
+  search: "Find audio, scores or MIDI",
+  noFiles: "No matching files",
+  loading: "Loading…",
+  guide: "User guide",
+  close: "Close",
+  openInScore: "Open in Audio Score",
+  orDragDrop: "or drop audio, MIDI or .audioscore files here",
   analyze: "Analyze",
   analyzing: "Analyzing...",
   export: "Export to Drive",
@@ -157,7 +171,7 @@ const en: Translations = {
   download: "Download",
   demucs: "Demucs",
   demucsHint: "Separate all stems before analysis (~60 MB download on first use)",
-  stemDownloadHint: "Download WAV and load it later for transcription or MIDI export",
+  stemDownloadHint: "Save the selected track as WAV for later transcription.",
   loadAudio: "Load",
   resetDefaults: "Reset to Defaults",
   save: "Save",
@@ -196,11 +210,7 @@ const en: Translations = {
   pianoFallback: "Piano unavailable. Using synth.",
   aiError: "AI processing failed",
   savePdf: "PDF",
-  savePdfSuccess: "PDF saved",
   midiExport: "MIDI",
-  midiExportSuccess: "MIDI saved",
-  midiSaving: "Saving MIDI...",
-  midiSaveDrive: "Save to Drive",
   mainViewEmpty: "Load an audio file from the sidebar",
 };
 
@@ -211,9 +221,18 @@ const ja: Translations = {
   textExport: "テキスト",
   saved: "保存しました",
   abort: "中止",
-  loadFile: "オーディオファイルを読み込む",
-  loadFromDrive: "Drive から読み込む",
-  orDragDrop: "またはオーディオファイルをドラッグ＆ドロップ",
+  loadFile: "端末から開く",
+  loadFromDrive: "Drive から開く",
+  loadFromWorkspace: "ワークスペースから開く",
+  saveWorkspace: "ワークスペースに保存",
+  saveDrive: "Drive に保存",
+  search: "オーディオ・楽譜・MIDI を検索",
+  noFiles: "該当するファイルがありません",
+  loading: "読み込み中…",
+  guide: "使い方",
+  close: "閉じる",
+  openInScore: "Audio Score で開く",
+  orDragDrop: "またはオーディオ・MIDI・.audioscore をドロップ",
   analyze: "解析",
   analyzing: "解析中...",
   export: "Drive にエクスポート",
@@ -255,7 +274,7 @@ const ja: Translations = {
   download: "ダウンロード",
   demucs: "Demucs",
   demucsHint: "解析前に全ステムを分離（初回は約60MBダウンロード）",
-  stemDownloadHint: "WAVをダウンロードして、後から楽譜起こしやMIDI変換に利用できます",
+  stemDownloadHint: "選んだパートを WAV で保存すると後から採譜できます。",
   loadAudio: "読み込む",
   resetDefaults: "デフォルトに戻す",
   save: "保存",
@@ -294,11 +313,7 @@ const ja: Translations = {
   pianoFallback: "音源を読み込めず合成音で再生中",
   aiError: "AI 処理に失敗しました",
   savePdf: "PDF",
-  savePdfSuccess: "PDF を保存しました",
   midiExport: "MIDI",
-  midiExportSuccess: "MIDI を保存しました",
-  midiSaving: "MIDI 保存中...",
-  midiSaveDrive: "Drive に保存",
   mainViewEmpty: "サイドバーからオーディオファイルを読み込んでください",
 };
 

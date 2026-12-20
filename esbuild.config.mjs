@@ -1,71 +1,57 @@
 import esbuild from "esbuild";
-import { mkdir, rm, writeFile } from "node:fs/promises";
-import { spawnSync } from "node:child_process";
-import process from "node:process";
+import { readFileSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
 
 const prod = process.argv[2] === "production";
+const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
+const licenses = ["pdf-lib/LICENSE.md", "@pdf-lib/standard-fonts/LICENSE.md",
+  "@pdf-lib/upng/LICENSE", "pdf-lib/node_modules/pako/LICENSE", "pdf-lib/node_modules/tslib/LICENSE.txt"]
+  .map(path => path + "\n" + read("./node_modules/" + path).trim())
+  .join("\n\n");
 
-const common = {
+// Both hosts wrap main.js in a function. Keep the host switch on its own
+// line so the Desktop patch never contains minified code or embedded assets.
+const flag = desktop => `const __KIOKUFLOW_DESKTOP__ = ${desktop};`;
+const header = "// Audio Score for KiokuFlow";
+const options = {
   entryPoints: ["src/main.ts"],
+  outfile: "main.js",
   bundle: true,
   platform: "browser",
-  external: ["react", "react-dom", "react-dom/client"],
   format: "cjs",
   target: "es2020",
-  logLevel: "info",
-  treeShaking: true,
-  jsxFactory: "React.createElement",
-  jsxFragment: "React.Fragment",
-  loader: {
-    ".ts": "ts",
-    ".tsx": "tsx",
+  banner: { js: flag(false) + "\n" + header },
+  footer: { js: `/*!\n${licenses}\n*/` },
+  // React comes from the host. TF's browser build has optional Node branches.
+  external: ["react", "react-dom", "react-dom/client", "fs", "util", "node-fetch", "crypto", "string_decoder"],
+  alias: {
+    "@tensorflow/tfjs": "@tensorflow/tfjs/dist/tf.fesm.min.js",
+    "@tonejs/midi": "@tonejs/midi/build/Midi.js",
   },
-  plugins: [{
-    name: "tf-global",
-    setup(build) {
-      build.onResolve({ filter: /^@tensorflow\/tfjs/ }, () => ({
-        path: "@tensorflow/tfjs", namespace: "tf-global",
-      }));
-      build.onLoad({ filter: /.*/, namespace: "tf-global" }, () => ({
-        contents: [
-          // Proxy that defers all property access to globalThis.tf at call time,
-          // not at module-init time (when tf hasn't been loaded from CDN yet).
-          // getPrototypeOf returns the proxy itself so that esbuild's CJS interop
-          // (Object.create(Object.getPrototypeOf(mod))) puts the proxy in the
-          // prototype chain of the namespace object, making F.loadGraphModel etc.
-          // resolve through the get trap.
-          "var _p;",
-          "_p = new Proxy({}, {",
-          "  get: function(_, k) {",
-          "    if (typeof k === 'symbol') return undefined;",
-          "    return globalThis.tf ? globalThis.tf[k] : undefined;",
-          "  },",
-          "  getPrototypeOf: function() { return _p; }",
-          "});",
-          "module.exports = _p;",
-        ].join("\n"),
-        loader: "js",
-      }));
-      build.onResolve({ filter: /^@tonejs\/midi$/ }, () => ({
-        path: "@tonejs/midi", namespace: "tonejs-stub",
-      }));
-      build.onLoad({ filter: /.*/, namespace: "tonejs-stub" }, () => ({
-        contents: "module.exports = {};", loader: "js",
-      }));
-    },
-  }],
+  define: {
+    process: "undefined",
+    "process.env.NODE_ENV": '"production"',
+    DEMUCS_LOADER_JS: JSON.stringify(read("./vendor/demucs_onnx_simd.js")),
+    ORT_WORKER_JS: JSON.stringify(read("./node_modules/onnxruntime-web/dist/ort.wasm.min.js")),
+    ORT_WASM_MODULE_JS: JSON.stringify(read("./node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.mjs")),
+  },
+  loader: { ".bin": "binary", ".png": "dataurl" },
+  minify: prod,
+  sourcemap: prod ? false : "inline",
+  logLevel: "info",
 };
 
 if (!prod) {
-  const context = await esbuild.context({ ...common, define: { __KIOKUFLOW_DESKTOP__: "false" }, sourcemap: "inline", outfile: "main.js" });
+  const context = await esbuild.context(options);
   await context.watch();
 } else {
-  await mkdir(".build", { recursive: true });
-  await esbuild.build({ ...common, define: { __KIOKUFLOW_DESKTOP__: "false" }, outfile: "main.js" });
-  await esbuild.build({ ...common, define: { __KIOKUFLOW_DESKTOP__: "true" }, outfile: ".build/main.kiokuflow-desktop.js" });
-  const diff = spawnSync("diff", ["-u", "--label", "a/main.js", "--label", "b/main.js", "main.js", ".build/main.kiokuflow-desktop.js"], { encoding: "utf8" });
-  if (diff.status !== 1 || !diff.stdout.startsWith("--- a/main.js\n+++ b/main.js\n")) throw new Error(diff.stderr || "Could not generate the kiokuflow-desktop host patch.");
+  await esbuild.build(options);
+  const bundle = read("./main.js");
+  if (!bundle.startsWith(options.banner.js + "\n")) throw new Error("Missing host switch");
+  if (/\bcreateElement\s*\(\s*["'`]script["'`]|<script\b|\bimportScripts\s*\(/i.test(bundle)) {
+    throw new Error("Unexpected script loader in plugin bundle");
+  }
   await mkdir("patches", { recursive: true });
-  await writeFile("patches/kiokuflow-desktop.patch", diff.stdout);
-  await rm(".build", { recursive: true, force: true });
+  await writeFile("patches/kiokuflow-desktop.patch",
+    `--- a/main.js\n+++ b/main.js\n@@ -1,2 +1,2 @@\n-${flag(false)}\n+${flag(true)}\n ${header}\n`);
 }

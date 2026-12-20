@@ -12,16 +12,16 @@ import type { PianoAssets } from "./core/pianoSamples";
 export interface StoreState {
   score: ScoreData | null;
   chordAnnotations: ChordAnnotation[];
-  fileName: string;
+  exportBase: string;
   playback?: { handle: PlaybackHandle; source: string | ScoreData; sound: PlaybackSound | "loading" };
   sidebarViewers: number;
   scoreSource?: string;
-  sidebarFileId?: string;
+  sidebarVisible: boolean;
 }
 
 type Listener = (state: StoreState) => void;
 
-let state: StoreState = { score: null, chordAnnotations: [], fileName: "", sidebarViewers: 0 };
+let state: StoreState = { score: null, chordAnnotations: [], exportBase: "", sidebarViewers: 0, sidebarVisible: false };
 const listeners = new Set<Listener>();
 
 export function getState(): StoreState {
@@ -40,14 +40,7 @@ export function subscribe(fn: Listener): () => void {
 
 /** React hook — subscribes to store changes. */
 export function useStore(): StoreState {
-  const [snap, setSnap] = React.useState(getState);
-  React.useEffect(() => {
-    const unsub = subscribe(setSnap);
-    // Re-sync in case state changed between initial render and subscription
-    setSnap(getState());
-    return unsub;
-  }, []);
-  return snap;
+  return React.useSyncExternalStore(subscribe, getState);
 }
 
 /** Only the originating view stops its transport on unmount. Other views

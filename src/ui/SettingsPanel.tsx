@@ -24,6 +24,8 @@ export function SettingsPanel({ api, language, onClose }: SettingsPanelProps) {
   const i = t(language ?? api.language);
   const [settings, setSettings] = React.useState<AnalysisSettings>(DEFAULT_SETTINGS);
   const [loaded, setLoaded] = React.useState(false);
+  const [error, setError] = React.useState("");
+  const [saving, setSaving] = React.useState(false);
 
   React.useEffect(() => {
     api.storage.get("analysisSettings").then((saved) => {
@@ -31,7 +33,7 @@ export function SettingsPanel({ api, language, onClose }: SettingsPanelProps) {
         setSettings({ ...DEFAULT_SETTINGS, ...(saved as Partial<AnalysisSettings>) });
       }
       setLoaded(true);
-    });
+    }).catch((err: unknown) => setError(String(err)));
   }, [api]);
 
   const update = (key: keyof AnalysisSettings, value: number | boolean | string) => {
@@ -39,25 +41,35 @@ export function SettingsPanel({ api, language, onClose }: SettingsPanelProps) {
   };
 
   const handleSave = async () => {
-    await api.storage.set("analysisSettings", settings);
-    window.dispatchEvent(new Event("audio-score-settings-saved"));
-    onClose?.();
+    if (saving) return;
+    setSaving(true);
+    setError("");
+    try {
+      await api.storage.set("analysisSettings", settings);
+      window.dispatchEvent(new Event("audio-score-settings-saved"));
+      onClose?.();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleReset = () => {
     setSettings(DEFAULT_SETTINGS);
   };
 
-  if (!loaded) return null;
+  if (!loaded) return error ? <p role="alert">{error}</p> : null;
 
   return (
     <form className="audio-score-settings" onSubmit={event => { event.preventDefault(); void handleSave(); }}>
       <h3>{i.settingsTitle}</h3>
+      {error && <p role="alert">{error}</p>}
 
       <div className="audio-score-settings-grid">
         <label>Basic Pitch · {i.onsetThreshold}</label>
         <input
-          type="number"
+          type="number" required
           value={settings.onsetThreshold}
           min={0}
           max={1}
@@ -67,7 +79,7 @@ export function SettingsPanel({ api, language, onClose }: SettingsPanelProps) {
 
         <label>Basic Pitch · {i.frameThreshold}</label>
         <input
-          type="number"
+          type="number" required
           value={settings.frameThreshold}
           min={0}
           max={1}
@@ -83,7 +95,7 @@ export function SettingsPanel({ api, language, onClose }: SettingsPanelProps) {
           onChange={e => update("pianoFrame", Number(e.currentTarget.value))} />
         <label>{i.minNoteDuration}</label>
         <input
-          type="number"
+          type="number" required
           value={settings.minNoteDuration}
           min={0.01}
           max={1}
@@ -121,7 +133,7 @@ export function SettingsPanel({ api, language, onClose }: SettingsPanelProps) {
 
         <label>{i.minAmplitude}</label>
         <input
-          type="number"
+          type="number" required
           value={settings.minAmplitude}
           min={0}
           max={1}
@@ -155,7 +167,7 @@ export function SettingsPanel({ api, language, onClose }: SettingsPanelProps) {
               {i.cancel}
             </button>
           )}
-          <button type="submit" className="audio-score-btn mod-cta">
+          <button type="submit" className="audio-score-btn mod-cta" disabled={saving}>
             {i.save}
           </button>
         </div>

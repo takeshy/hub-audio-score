@@ -5,7 +5,7 @@ import { tempoLabel } from "../core/musicTheory";
  */
 
 import * as React from "react";
-import { createPortal } from "react-dom";
+import { ExportButton, ScoreExports } from "./ExportButton";
 import { ScoreData, AnalysisSettings, AnalysisProgress, DEFAULT_SETTINGS, StemName } from "../types";
 import { detectPitchBasicPitch } from "../core/basicPitchDetector";
 import { AnalysisOptions } from "./AnalysisOptions";
@@ -16,18 +16,19 @@ import { t } from "../i18n";
 import { scoreClefs } from "./scoreLayout";
 import { withChordNames } from "../core/chordNames";
 import { PlaybackStatus } from "./PlaybackStatus";
-import { createOutput, unchangedOutput, type OutputDrive } from "../storage/output";
+import { createOutput, outputBase, unchangedOutput, type OutputDrive } from "../storage/output";
 import { MainView } from "./MainView";
-import { scoreToText } from "./ScoreRenderer";
 import type { ChordAnnotation } from "../core/aiService";
 import { analyzeChords } from "../core/aiService";
 import { setState, useStore, usePlayback } from "../store";
-import { parseScoreJson } from "../core/scoreParser";
-import { readPluginBinary, decodeWorkspaceContent, hostAllowsAI } from "../host";
+import { readScore } from "../storage/source";
+import { readPluginBinary, scoreExtension, hostAllowsAI, type SourceFile } from "../host";
 
-interface PluginAPI {
+export interface PluginAPI {
+  selectFile?(id: string, name: string, mimeType?: string): void;
   language?: string;
   drive: OutputDrive & {
+    listFiles?(): Promise<SourceFile[]>;
     updateFile(fileId: string, content: string | ArrayBuffer): Promise<void>;
     readFile?(fileId: string): Promise<string>;
   };
@@ -50,15 +51,19 @@ interface ScorePanelProps {
   api: PluginAPI;
   language?: string;
   fileId?: string;
-  fileName?: string;
+  fileName: string;
+  fileContent?: string;
+  localFile?: File;
+  selected: boolean;
+  visible: boolean;
 }
 
 type Phase = "idle" | "loading" | "loaded" | "analyzing" | "done" | "error";
 
 const DEFAULT_ANALYSIS_STEM: StemName = "piano";
 
-/** Encode an AudioBuffer to a 16-bit stereo WAV Blob. */
-function audioBufferToWav(buf: AudioBuffer): Blob {
+/** Encode an AudioBuffer to a 16-bit stereo WAV. */
+function audioBufferToWav(buf: AudioBuffer): ArrayBuffer {
   const ch0 = buf.getChannelData(0);
   const ch1 = buf.numberOfChannels > 1 ? buf.getChannelData(1) : ch0;
   const n = buf.length;
@@ -76,35 +81,12 @@ function audioBufferToWav(buf: AudioBuffer): Blob {
     v.setInt16(off, Math.round(Math.max(-1, Math.min(1, ch0[i])) * 32767), true); off += 2;
     v.setInt16(off, Math.round(Math.max(-1, Math.min(1, ch1[i])) * 32767), true); off += 2;
   }
-  return new Blob([ab], { type: "audio/wav" });
+  return ab;
 }
 
-function downloadBlob(blob: Blob, name: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url; a.download = name; a.click();
-  URL.revokeObjectURL(url);
-}
-
-export function ScorePanel(props: ScorePanelProps) {
-  return <SourcePicker key={JSON.stringify([props.fileId, props.fileName])} {...props} />;
-}
-
-function SourcePicker(props: ScorePanelProps) {
-  const [selection, setSelection] = React.useState<{ file?: File; revision: number }>({ revision: 0 });
-  return <SourcePanel
-    key={selection.revision}
-    {...props}
-    fileId={selection.file ? undefined : props.fileId}
-    fileName={selection.file?.name ?? props.fileName}
-    sidebarFileId={props.fileId}
-    localFile={selection.file}
-    loadFile={(file) => setSelection(previous => ({ file, revision: previous.revision + 1 }))}
-  />;
-}
-
-function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFileName, localFile, loadFile, sidebarFileId }:
-  ScorePanelProps & { localFile?: File; sidebarFileId?: string; loadFile(file: File): void }) {
+/** Mounted once per open source. Only the selected source publishes to the main view. */
+export function ScorePanel({ api, language, fileId: activeFileId, fileName, fileContent,
+  localFile, selected, visible }: ScorePanelProps) {
   const i = t(language ?? api.language);
 
   const [phase, setPhase] = React.useState<Phase>(localFile ? "loading" : "idle");
@@ -112,7 +94,6 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
   const [score, setScore] = React.useState<ScoreData | null>(null);
   const grandStaff = React.useMemo(() => score && scoreClefs(score).length === 2, [score]);
   const [error, setError] = React.useState<string>("");
-  const fileName = activeFileName ?? "";
   const job = React.useRef<AbortController | null>(null);
   React.useLayoutEffect(() => () => job.current?.abort(), []);
   function beginJob() {
@@ -129,12 +110,11 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
   const [aiError, setAiError] = React.useState("");
   const [chordAnnotations, setChordAnnotations] = React.useState<ChordAnnotation[]>([]);
 
-  const [showMidiModal, setShowMidiModal] = React.useState(false);
   const [scoreStem, setScoreStem] = React.useState<StemName | null>(null);
 
   const [hasDecodedAudio, setHasDecodedAudio] = React.useState(false);
 
-  const fileInputRef = React.useRef<HTMLInputElement>(null);
+  const exportBase = outputBase(fileName, scoreStem);
 
   // Raw decoded audio (always the original file audio)
   const audioRef = React.useRef<AudioBuffer | null>(null);
@@ -186,32 +166,16 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
     };
   }, [api]);
 
-  const AUDIO_EXTS = /\.(mp3|wav|ogg|flac|aac|m4a|webm|wma)$/i;
-
-  // Whether the currently open file is an audio file
-  const isCurrentFileAudio = !!(activeFileId && activeFileName && AUDIO_EXTS.test(activeFileName));
+  const isCurrentFileAudio = !!activeFileId && !scoreExtension.test(fileName);
 
   React.useEffect(() => {
-    if (!activeFileName) return;
     let cancelled = false;
     async function loadSource() {
-      if (/\.midi?$/i.test(fileName) && (localFile || activeFileId)) {
-        const { parseMidi } = await import("../core/midiImport");
-        const bytes = localFile ? await localFile.arrayBuffer() : await readPluginBinary(api, activeFileId!);
+      if (scoreExtension.test(fileName)) {
+        setPhase("loading");
+        setScore(null);
+        const parsed = await readScore(api, { fileId: activeFileId, fileName, localFile, fileContent });
         if (cancelled) return;
-        const parsed = withChordNames(parseMidi(new Uint8Array(bytes)));
-        setScore(parsed);
-        setChordAnnotations(parsed.chordAnnotations ?? []);
-      } else if (/\.audioscore$/i.test(fileName) && activeFileId) {
-        const text = api.drive.readFile
-          ? await api.drive.readFile(activeFileId)
-          : await fetch(`/api/drive/files?action=raw&fileId=${encodeURIComponent(activeFileId)}`).then(r => {
-              if (!r.ok) throw new Error(`HTTP ${r.status}`);
-              return r.text();
-            });
-        if (cancelled) return;
-        const parsed = withChordNames(parseScoreJson(text.startsWith("data:")
-          ? new TextDecoder().decode(decodeWorkspaceContent(text)) : text));
         setScore(parsed);
         setChordAnnotations(parsed.chordAnnotations ?? []);
       } else if (localFile) {
@@ -240,27 +204,24 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
       }
     });
     return () => { cancelled = true; };
-  }, [localFile, activeFileId, activeFileName, fileName, api]);
+  }, [localFile, activeFileId, fileName, fileContent, api]);
 
   // Stop stem playback when stem selection changes
   React.useEffect(() => {
     return () => {
       if (stemPlaybackRef.current) {
+        stemPlaybackRef.current.src.onended = null;
         stemPlaybackRef.current.src.stop();
         stemPlaybackRef.current.ctx.close();
         stemPlaybackRef.current = null;
         setStemPlaying(false);
       }
     };
-  }, [demucsStem, demucsDone]);
+  }, [demucsStem, demucsDone, selected, visible]);
 
-  // Sync score, chordAnnotations, and fileName to shared store for main view
-  React.useEffect(() => {
-    setState({ score, chordAnnotations, fileName, sidebarFileId, scoreSource: activeFileId });
-  }, [score, chordAnnotations, fileName, sidebarFileId, activeFileId]);
-  React.useEffect(() => () => {
-    setState({ score: null, chordAnnotations: [], fileName: "", sidebarFileId: undefined, scoreSource: undefined });
-  }, []);
+  React.useLayoutEffect(() => {
+    if (selected) setState({ score, chordAnnotations, exportBase, scoreSource: activeFileId });
+  }, [selected, score, chordAnnotations, exportBase, activeFileId]);
 
   const { sidebarViewers } = useStore();
   const { playbackHandle, sound, handlePlayStop } = usePlayback(score, api.assets, activeFileId);
@@ -285,7 +246,7 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
    */
   const ensureAudioDecoded = React.useCallback(async (signal: AbortSignal): Promise<AudioBuffer | null> => {
     if (audioRef.current) return audioRef.current;
-    if (!activeFileId || !activeFileName) return null;
+    if (!activeFileId) return null;
     const buf = await readPluginBinary(api, activeFileId);
     signal.throwIfAborted();
     const audioCtx = new AudioContext();
@@ -298,7 +259,7 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
     } finally {
       await audioCtx.close();
     }
-  }, [activeFileId, activeFileName, api]);
+  }, [activeFileId, api]);
 
   /**
    * Run pitch detection and build score.
@@ -366,8 +327,7 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
 
       setPhase("done");
       if (!scoreData.measures.length) return;
-      const base = fileName.replace(/\.[^.]+$/, "") || "score";
-      const name = base + (stem ? "_" + stem : "") + ".audioscore";
+      const name = outputBase(fileName, stem) + ".audioscore";
       const json = JSON.stringify(scoreData);
       let saved;
       try {
@@ -397,7 +357,7 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
       setError(`${i.errorAnalysis}: ${msg}`);
       setPhase("error");
     }
-  }, [settings, bpmInput, i, api, demucsStem, ensureAudioDecoded, detections]);
+  }, [settings, bpmInput, i, api, demucsStem, ensureAudioDecoded, detections, fileName]);
 
   /**
    * Run the six-source model and retain only the requested outputs.
@@ -458,88 +418,6 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
     }
   }, [demucsRunning, api.assets, demucsWorkers, ensureAudioDecoded, i, keep, chain, runAnalysis, settings]);
 
-  const handleFileChange = React.useCallback(
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
-      if (file) loadFile(file);
-    },
-    [loadFile]
-  );
-
-  const handleDrop = React.useCallback(
-    (e: React.DragEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const file = e.dataTransfer.files[0];
-      if (file) loadFile(file);
-    },
-    [loadFile]
-  );
-
-  const handleDragOver = React.useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-  }, []);
-
-  // AI helper: show success message for 3 seconds
-  const showAiSuccess = React.useCallback((msg: string) => {
-    setAiMessage(msg);
-    setTimeout(() => setAiMessage(""), 3000);
-  }, []);
-
-  // Export errors
-  const showAiError = React.useCallback((err: unknown) => {
-    const msg = err instanceof Error ? err.message : String(err);
-    setAiError(`${i.exportError}: ${msg}`);
-    setTimeout(() => setAiError(""), 5000);
-  }, [i]);
-
-  /** Build MIDI data from current score. */
-  const buildMidi = React.useCallback(() => {
-    if (!score) return null;
-    const { exportScoreToMidi } = require("../core/midiExport");
-    const midiData: Uint8Array = exportScoreToMidi(score);
-    const baseName = fileName ? fileName.replace(/\.[^.]+$/, "") : "score";
-    const stemSuffix = scoreStem ? `_${scoreStem}` : "";
-    return { midiData, name: baseName + stemSuffix + (score.sourceMidi ? "_copy" : "") + ".mid" };
-  }, [score, fileName, scoreStem]);
-
-  /** Download MIDI as file. */
-  const handleMidiDownload = React.useCallback(() => {
-    try {
-      const result = buildMidi();
-      if (!result) return;
-      const ab = result.midiData.buffer.slice(result.midiData.byteOffset, result.midiData.byteOffset + result.midiData.byteLength) as ArrayBuffer;
-      downloadBlob(new Blob([ab], { type: "audio/midi" }), result.name);
-      showAiSuccess(i.midiExportSuccess);
-    } catch (err) { showAiError(err); }
-    setShowMidiModal(false);
-  }, [buildMidi, i, showAiSuccess, showAiError]);
-
-  /** Save MIDI to Google Drive (IndexedDB). */
-  const handleMidiDrive = React.useCallback(async () => {
-    setShowMidiModal(false);
-    try {
-      const result = buildMidi();
-      if (!result) return;
-      showAiSuccess(i.midiSaving);
-      const buf = result.midiData.buffer.slice(result.midiData.byteOffset, result.midiData.byteOffset + result.midiData.byteLength) as ArrayBuffer;
-      const saved = await createOutput(api.drive, result.name, buf);
-      showAiSuccess(i.midiExportSuccess + " · " + saved.name);
-    } catch (err) { showAiError(err); }
-  }, [buildMidi, api.drive, i, showAiSuccess, showAiError]);
-
-  /**
-   * Export the selected stem as a WAV file (from cached buffers).
-   */
-  const handleStemExport = React.useCallback(() => {
-    if (!demucsStem) return;
-    const cached = stemBuffers.current.get(demucsStem);
-    if (!cached) return;
-    const baseName = fileName ? fileName.replace(/\.[^.]+$/, "") : "audio";
-    downloadBlob(audioBufferToWav(cached), `${baseName}_${demucsStem}.wav`);
-  }, [fileName, demucsStem]);
-
   /**
    * Play/stop the selected stem audio directly.
    */
@@ -579,307 +457,231 @@ function SourcePanel({ api, language, fileId: activeFileId, fileName: activeFile
   // Hide Demucs on mobile (WASM OOM)
   const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
 
+  if (!selected || !visible) return null;
+
   return (
-    <div
-      className="audio-score-container"
-      onDrop={handleDrop}
-      onDragOver={handleDragOver}
-    >
-      <div className="audio-score-panel">
-        {/* Header */}
-        <div className="audio-score-header">
-          <h2>{i.pluginName}</h2>
-        </div>
-
-        {/* Hidden file input (always present) */}
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="audio/*,.mid,.midi"
-          onChange={handleFileChange}
-          style={{ display: "none" }}
-        />
-
-        {/* File picker — shown when no audio source is available */}
-        {!hasAudioSource && (
-          <div className="audio-score-input-section">
-            <button
-              className="audio-score-btn mod-cta audio-score-load-btn"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={demucsRunning}
-            >
-              {i.loadFile}
-            </button>
-            <p className="audio-score-hint">{i.orDragDrop}</p>
+    <>
+      {phase === "loading" && <p role="status">{i.loading}</p>}
+      {hasAudioSource && (
+        <div className="audio-score-source-card">
+          {/* BPM override */}
+          <div className="audio-score-bpm-row">
+            <label className="audio-score-bpm-label">{i.bpmOverride}</label>
+            <input
+              type="number"
+              className="audio-score-bpm-input"
+              placeholder={i.bpmOverrideHint}
+              value={bpmInput}
+              min={0}
+              max={300}
+              onChange={(e) => setBpmInput(e.target.value)}
+              disabled={phase === "analyzing" || demucsRunning}
+            />
           </div>
-        )}
 
-        {/* Audio source card — unified UI for Drive file or loaded file */}
-        {hasAudioSource && (
-          <div className="audio-score-source-card">
-            {/* File name */}
-            <div className="audio-score-source-header">
-              <span className="audio-score-source-name">{isCurrentFileAudio ? activeFileName : fileName}</span>
-              <button
-                className="audio-score-btn audio-score-btn-sm"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={phase === "analyzing" || demucsRunning}
-              >
-                {i.loadFile}
-              </button>
-            </div>
-
-            {/* BPM override */}
-            <div className="audio-score-bpm-row">
-              <label className="audio-score-bpm-label">{i.bpmOverride}</label>
-              <input
-                type="number"
-                className="audio-score-bpm-input"
-                placeholder={i.bpmOverrideHint}
-                value={bpmInput}
-                min={0}
-                max={300}
-                onChange={(e) => setBpmInput(e.target.value)}
-                disabled={phase === "analyzing" || demucsRunning}
-              />
-            </div>
-
-            {/* Source separation (hidden on mobile) */}
-            {!isMobile && (
-              <>
-                {!demucsDone && (
-                  <div className="audio-score-sep-row">
-                    <label className="audio-score-retain">{i.retained}
-                      <select value={keep} disabled={demucsRunning || phase === "analyzing"}
-                        onChange={e => setKeep(e.currentTarget.value as StemName | "all")}>
-                        <option value="all">{i.allStems}</option>
-                        {STEM_NAMES.map(stem => <option key={stem} value={stem}>{stem}</option>)}
-                      </select>
-                    </label>
-                    <label className="audio-score-retain">{i.thenAnalyze}{keep === "all" ? " (piano)" : ""}
-                      <input type="checkbox" checked={chain} disabled={demucsRunning || phase === "analyzing"}
-                        onChange={e => setChain(e.currentTarget.checked)} />
-                    </label>
-                    <div className="audio-score-workers-row">
-                      <label className="audio-score-workers-label">Workers</label>
-                      <select
-                        className="audio-score-workers-select"
-                        value={demucsWorkers}
-                        onChange={(e) => setDemucsWorkers(Number(e.target.value))}
-                        disabled={demucsRunning}
-                      >
-                        {[1, 2].map((n) => (
-                          <option key={n} value={n}>{n}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <button
-                      className={`audio-score-btn mod-cta audio-score-load-btn${demucsRunning ? " is-loading" : ""}`}
-                      onClick={() => void handleDemucsRun()}
-                      disabled={demucsRunning || phase === "analyzing"}
+          {/* Source separation (hidden on mobile) */}
+          {!isMobile && (
+            <>
+              {!demucsDone && (
+                <div className="audio-score-sep-row">
+                  <label className="audio-score-retain">{i.retained}
+                    <select value={keep} disabled={demucsRunning || phase === "analyzing"}
+                      onChange={e => setKeep(e.currentTarget.value as StemName | "all")}>
+                      <option value="all">{i.allStems}</option>
+                      {STEM_NAMES.map(stem => <option key={stem} value={stem}>{stem}</option>)}
+                    </select>
+                  </label>
+                  <label className="audio-score-retain">{i.thenAnalyze}{keep === "all" ? " (piano)" : ""}
+                    <input type="checkbox" checked={chain} disabled={demucsRunning || phase === "analyzing"}
+                      onChange={e => setChain(e.currentTarget.checked)} />
+                  </label>
+                  <div className="audio-score-workers-row">
+                    <label className="audio-score-workers-label">Workers</label>
+                    <select
+                      className="audio-score-workers-select"
+                      value={demucsWorkers}
+                      onChange={(e) => setDemucsWorkers(Number(e.target.value))}
+                      disabled={demucsRunning}
                     >
-                      {demucsRunning ? i.stageSeparating : i.sourceSeparation}
-                    </button>
-                  </div>
-                )}
-                {demucsRunning && (
-                  <div className="audio-score-progress">
-                    <div className="audio-score-progress-bar">
-                      <div className="audio-score-progress-fill" style={{ width: `${demucsProgress}%` }} />
-                    </div>
-                    <span className="audio-score-progress-label">{Math.round(demucsProgress)}% {remaining}</span>
-                  </div>
-                )}
-                {demucsError && <div className="audio-score-error">{demucsError}</div>}
-
-                {/* After separation: stem selector + Download / Play */}
-                {demucsDone && (
-                  <>
-                    <div className="audio-score-stem-grid">
-                      <button className={`audio-score-stem-btn${demucsStem == null ? " is-selected" : ""}`}
-                        disabled={phase === "analyzing"} onClick={() => {
-                          setDemucsStem(null);
-                          demucsBufferRef.current = null;
-                        }}>{i.original}</button>
-                      {STEM_NAMES.filter(stem => stemBuffers.current.has(stem)).map((stem) => (
-                        <button
-                          key={stem}
-                          className={`audio-score-stem-btn${demucsStem === stem ? " is-selected" : ""}`}
-                          disabled={phase === "analyzing"}
-                          onClick={() => {
-                            setDemucsStem(stem);
-                            demucsBufferRef.current = stemBuffers.current.get(stem) ?? null;
-                            if (stem === "piano") {
-                              setSettings((prev) => ({ ...prev, detectorType: "piano_transcription" as any }));
-                            } else if (settings.detectorType === "piano_transcription") {
-                              setSettings((prev) => ({ ...prev, detectorType: "basic_pitch" as any }));
-                            }
-                          }}
-                        >
-                          <span className="audio-score-stem-name">{stem}</span>
-                        </button>
+                      {[1, 2].map((n) => (
+                        <option key={n} value={n}>{n}</option>
                       ))}
-                    </div>
-                    <div className="audio-score-demucs-actions">
-                      <button
-                        className="audio-score-btn"
-                        onClick={handleStemExport}
-                        disabled={!demucsStem}
-                      >
-                        {i.download}
-                      </button>
-                      <button
-                        className="audio-score-btn"
-                        onClick={handleStemPlayStop}
-                        disabled={demucsStem == null && !hasDecodedAudio}
-                      >
-                        {stemPlaying ? i.stop : i.play}
-                      </button>
-                    </div>
-                    <p className="audio-score-hint">{i.stemDownloadHint}</p>
-                    <button className="audio-score-btn" disabled={phase === "analyzing"} onClick={() => {
-                      stemBuffers.current.clear();
-                      demucsBufferRef.current = null;
-                      setDemucsStem(null);
-                      setDemucsDone(false);
-                    }}>{i.changeStems}</button>
-                  </>
-                )}
-              </>
-            )}
-
-            <AnalysisOptions i={i} settings={settings} change={setSettings} disabled={demucsRunning || phase === "analyzing"}
-              manualTempo={Number(bpmInput || settings.bpmOverride) > 0} />
-            {/* Detector + Analyze */}
-            <div className="audio-score-analyze-section">
-              <label className="audio-score-model-label">{i.detectorType}</label>
-              <select
-                className="audio-score-model-select"
-                value={settings.detectorType}
-                onChange={(e) => setSettings((prev) => ({ ...prev, detectorType: e.target.value as any }))}
-                disabled={phase === "analyzing" || demucsRunning}
-              >
-                <option value="basic_pitch">{i.detectorBasicPitch}</option>
-                <option value="piano_transcription">{i.detectorPianoTranscription}</option>
-              </select>
-              {phase !== "analyzing" && detections.get(demucsBufferRef.current ?? audioRef.current, settings) &&
-                <small>{i.cachedNotes}</small>}
-              <button
-                className="audio-score-btn mod-cta audio-score-load-btn"
-                onClick={() => void runAnalysis()}
-                disabled={phase === "analyzing" || demucsRunning}
-              >
-                {phase === "analyzing" ? i.analyzing : i.analyze}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {(phase === "analyzing" || demucsRunning) && (
-          <button className="audio-score-btn" onClick={() => {
-            job.current?.abort();
-            setDemucsRunning(false);
-            if (phase === "analyzing") setPhase(hasDecodedAudio ? "loaded" : "idle");
-          }}>{i.abort}</button>
-        )}
-
-        {/* Progress */}
-        {phase === "analyzing" && progress && (
-          <div className="audio-score-progress">
-            <div className="audio-score-progress-bar">
-              <div
-                className="audio-score-progress-fill"
-                style={{ width: `${progress.percent}%` }}
-              />
-            </div>
-            <span className="audio-score-progress-label">
-              {progressLabel(progress)} {Math.round(progress.percent)}% {remaining}
-            </span>
-          </div>
-        )}
-
-        {/* Error */}
-        {phase === "error" && error && (
-          <div className="audio-score-error">{error}</div>
-        )}
-
-        {/* Score info */}
-        {score && phase === "done" && (
-          <>
-            <div className="audio-score-info">
-              <div className="audio-score-info-grid">
-                <span className="audio-score-info-label">{i.bpm}:</span>
-                <span>{tempoLabel(score)}</span>
-                <span className="audio-score-info-label">{i.key}:</span>
-                <span>
-                  {score.key.root} {score.key.mode}
-                </span>
-                <span className="audio-score-info-label">{i.clef}:</span>
-                <span>{grandStaff ? i.grandStaff : score.clef === "treble" ? i.treble : i.bass}</span>
-                <span className="audio-score-info-label">{i.totalNotes}:</span>
-                <span>{totalNotes}</span>
-                <span className="audio-score-info-label">{i.measures}:</span>
-                <span>{score.measures.length}</span>
-                <span className="audio-score-info-label">{i.duration}:</span>
-                <span>{score.totalDuration.toFixed(1)}s</span>
-              </div>
-            </div>
-
-            {aiError && <div className="audio-score-ai-error">{aiError}</div>}
-            {totalNotes === 0 && (
-              <div className="audio-score-no-notes">{i.noNotes}</div>
-            )}
-
-            {/* Actions */}
-            {totalNotes > 0 && (
-              <>
-                <div className="audio-score-actions">
-                  {sidebarViewers > 0 && (
-                    <button className="audio-score-btn" onClick={handlePlayStop}>
-                      {playbackHandle ? i.stop : i.play}
-                    </button>
-                  )}
-                  <button className="audio-score-btn" onClick={() => {
-                    const base = fileName.replace(/\.[^.]+$/, "") || "score";
-                    downloadBlob(new Blob([scoreToText(score)], { type: "text/plain;charset=utf-8" }),
-                      base + (scoreStem ? "_" + scoreStem : "") + ".txt");
-                  }}>{i.textExport}</button>
-                  <button className="audio-score-btn" onClick={() => setShowMidiModal(true)}>
-                    {i.midiExport}
+                    </select>
+                  </div>
+                  <button
+                    className={`audio-score-btn mod-cta audio-score-load-btn${demucsRunning ? " is-loading" : ""}`}
+                    onClick={() => void handleDemucsRun()}
+                    disabled={demucsRunning || phase === "analyzing"}
+                  >
+                    {demucsRunning ? i.stageSeparating : i.sourceSeparation}
                   </button>
                 </div>
-                {sidebarViewers > 0 && <PlaybackStatus sound={sound} i={i} />}
-                {aiMessage && <div className="audio-score-ai-msg">{aiMessage}</div>}
-                {sidebarViewers === 0 && (
-                  <div className="audio-score-preview">
-                    <MainView api={api} language={language ?? api.language} inline />
+              )}
+              {demucsRunning && (
+                <div className="audio-score-progress">
+                  <div className="audio-score-progress-bar">
+                    <div className="audio-score-progress-fill" style={{ width: `${demucsProgress}%` }} />
                   </div>
-                )}
-              </>
-            )}
+                  <span className="audio-score-progress-label">{Math.round(demucsProgress)}% {remaining}</span>
+                </div>
+              )}
+              {demucsError && <div className="audio-score-error">{demucsError}</div>}
 
-          </>
-        )}
+              {/* After separation: stem selector + Download / Play */}
+              {demucsDone && (
+                <>
+                  <div className="audio-score-stem-grid">
+                    <button className={`audio-score-stem-btn${demucsStem == null ? " is-selected" : ""}`}
+                      disabled={phase === "analyzing"} onClick={() => {
+                        setDemucsStem(null);
+                        demucsBufferRef.current = null;
+                      }}>{i.original}</button>
+                    {STEM_NAMES.filter(stem => stemBuffers.current.has(stem)).map((stem) => (
+                      <button
+                        key={stem}
+                        className={`audio-score-stem-btn${demucsStem === stem ? " is-selected" : ""}`}
+                        disabled={phase === "analyzing"}
+                        onClick={() => {
+                          setDemucsStem(stem);
+                          demucsBufferRef.current = stemBuffers.current.get(stem) ?? null;
+                          setSettings(prev => ({ ...prev,
+                            detectorType: stem === "piano" ? "piano_transcription" : "basic_pitch" }));
+                        }}
+                      >
+                        <span className="audio-score-stem-name">{stem}</span>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="audio-score-demucs-actions">
+                    {demucsStem && <ExportButton key={demucsStem} i={i} drive={api.drive}
+                      label="WAV" path={outputBase(fileName, demucsStem) + ".wav"} mime="audio/wav"
+                      build={() => audioBufferToWav(stemBuffers.current.get(demucsStem)!)} />}
+                    <button
+                      className="audio-score-btn"
+                      onClick={handleStemPlayStop}
+                      disabled={demucsStem == null && !hasDecodedAudio}
+                    >
+                      {stemPlaying ? i.stop : i.play}
+                    </button>
+                  </div>
+                  <p className="audio-score-hint">{i.stemDownloadHint}</p>
+                  <button className="audio-score-btn" disabled={phase === "analyzing"} onClick={() => {
+                    stemBuffers.current.clear();
+                    demucsBufferRef.current = null;
+                    setDemucsStem(null);
+                    setDemucsDone(false);
+                  }}>{i.changeStems}</button>
+                </>
+              )}
+            </>
+          )}
 
-      </div>
+          <AnalysisOptions i={i} settings={settings} change={setSettings} disabled={demucsRunning || phase === "analyzing"}
+            manualTempo={Number(bpmInput || settings.bpmOverride) > 0} />
+          {/* Detector + Analyze */}
+          <div className="audio-score-analyze-section">
+            <label className="audio-score-model-label">{i.detectorType}</label>
+            <select
+              className="audio-score-model-select"
+              value={settings.detectorType}
+              onChange={e => setSettings(prev => ({ ...prev,
+                detectorType: e.target.value as AnalysisSettings["detectorType"] }))}
+              disabled={phase === "analyzing" || demucsRunning}
+            >
+              <option value="basic_pitch">{i.detectorBasicPitch}</option>
+              <option value="piano_transcription">{i.detectorPianoTranscription}</option>
+            </select>
+            {phase !== "analyzing" && detections.get(demucsBufferRef.current ?? audioRef.current, settings) &&
+              <small>{i.cachedNotes}</small>}
+            <button
+              className="audio-score-btn mod-cta audio-score-load-btn"
+              onClick={() => void runAnalysis()}
+              disabled={phase === "analyzing" || demucsRunning}
+            >
+              {phase === "analyzing" ? i.analyzing : i.analyze}
+            </button>
+          </div>
+        </div>
+      )}
 
-      {/* MIDI export modal (portal to body to escape overflow/transform) */}
-      {showMidiModal && createPortal(
-        <div className="audio-score-modal-overlay" onClick={() => setShowMidiModal(false)}>
-          <div className="audio-score-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="audio-score-modal-title">{i.midiExport}</div>
-            <div className="audio-score-modal-buttons">
-              <button className="audio-score-btn mod-cta" onClick={handleMidiDrive}>
-                {i.midiSaveDrive}
-              </button>
-              <button className="audio-score-btn" onClick={handleMidiDownload}>
-                {i.download}
-              </button>
+      {(phase === "analyzing" || demucsRunning) && (
+        <button className="audio-score-btn" onClick={() => {
+          job.current?.abort();
+          setDemucsRunning(false);
+          if (phase === "analyzing") setPhase(hasDecodedAudio ? "loaded" : "idle");
+        }}>{i.abort}</button>
+      )}
+
+      {/* Progress */}
+      {phase === "analyzing" && progress && (
+        <div className="audio-score-progress">
+          <div className="audio-score-progress-bar">
+            <div
+              className="audio-score-progress-fill"
+              style={{ width: `${progress.percent}%` }}
+            />
+          </div>
+          <span className="audio-score-progress-label">
+            {progressLabel(progress)} {Math.round(progress.percent)}% {remaining}
+          </span>
+        </div>
+      )}
+
+      {/* Error */}
+      {phase === "error" && error && (
+        <div className="audio-score-error">{error}</div>
+      )}
+
+      {/* Score info */}
+      {score && phase === "done" && (
+        <>
+          <div className="audio-score-info">
+            <div className="audio-score-info-grid">
+              <span className="audio-score-info-label">{i.bpm}:</span>
+              <span>{tempoLabel(score)}</span>
+              <span className="audio-score-info-label">{i.key}:</span>
+              <span>
+                {score.key.root} {score.key.mode}
+              </span>
+              <span className="audio-score-info-label">{i.clef}:</span>
+              <span>{grandStaff ? i.grandStaff : score.clef === "treble" ? i.treble : i.bass}</span>
+              <span className="audio-score-info-label">{i.totalNotes}:</span>
+              <span>{totalNotes}</span>
+              <span className="audio-score-info-label">{i.measures}:</span>
+              <span>{score.measures.length}</span>
+              <span className="audio-score-info-label">{i.duration}:</span>
+              <span>{score.totalDuration.toFixed(1)}s</span>
             </div>
           </div>
-        </div>,
-        document.body,
+
+          {aiError && <div className="audio-score-ai-error">{aiError}</div>}
+          {totalNotes === 0 && (
+            <div className="audio-score-no-notes">{i.noNotes}</div>
+          )}
+
+          {/* Actions */}
+          {totalNotes > 0 && (
+            <>
+              <div className="audio-score-actions">
+                {sidebarViewers > 0 && (
+                  <button className="audio-score-btn" onClick={handlePlayStop}>
+                    {playbackHandle ? i.stop : i.play}
+                  </button>
+                )}
+                <ScoreExports i={i} drive={api.drive} base={exportBase} score={score} />
+              </div>
+              {sidebarViewers > 0 && <PlaybackStatus sound={sound} i={i} />}
+              {aiMessage && <div className="audio-score-ai-msg">{aiMessage}</div>}
+              {sidebarViewers === 0 && (
+                <div className="audio-score-preview">
+                  <MainView api={api} language={language ?? api.language} inline />
+                </div>
+              )}
+            </>
+          )}
+
+        </>
       )}
-    </div>
+    </>
   );
 }

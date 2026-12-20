@@ -14,6 +14,7 @@
  *   0: drums  1: bass  2: other  3: vocals  4: guitar  5: piano
  */
 
+import { loadWasm } from "./wasmAsset";
 import { workerLimit } from "./analysisOptions";
 import { workerRequest } from "./workerRequest";
 import { deleteTemporary, getTemporary, saveTemporary } from "../storage/idb";
@@ -40,6 +41,8 @@ const MAX_CHUNK_SAMPLES = Math.round(30 * DEMUCS_SAMPLE_RATE);
 /** IDB key prefix for chunk results (cleaned up after assembly). */
 const CHUNK_IDB_PREFIX = "demucs_chunk_";
 
+declare const DEMUCS_LOADER_JS: string;
+
 /** Inline Web Worker code (runs inside a Blob URL worker) */
 const WORKER_CODE = `
 (function () {
@@ -52,10 +55,6 @@ const WORKER_CODE = `
     var msg = e.data.msg;
 
     if (msg === 'LOAD_WASM') {
-      var blob = new Blob([e.data.wasmJsBuffer], { type: 'application/javascript' });
-      var url = URL.createObjectURL(blob);
-      importScripts(url);
-      URL.revokeObjectURL(url);
       libdemucs({
         wasmBinary: e.data.wasmBinaryBuffer
       }).then(function(instance) {
@@ -126,13 +125,6 @@ type WorkerMsg =
   | { msg: "SEPARATED"; channels: ArrayBuffer[] }
   | { msg: "ERROR"; error: string };
 
-/** Validate WASM magic bytes: \0asm (00 61 73 6d). */
-function isValidWasm(buf: ArrayBuffer): boolean {
-  if (buf.byteLength < 4) return false;
-  const v = new Uint8Array(buf, 0, 4);
-  return v[0] === 0x00 && v[1] === 0x61 && v[2] === 0x73 && v[3] === 0x6d;
-}
-
 /** Target initial memory: 256 pages = 16 MB (enough for static data + stack). */
 const WASM_INITIAL_PAGES = 256;
 
@@ -202,15 +194,10 @@ async function fetchWithCache(
   cacheKey: string,
   assetName: string,
   fetchAsset: (name: string) => Promise<ArrayBuffer>,
-  validate?: (buf: ArrayBuffer) => boolean,
 ): Promise<ArrayBuffer> {
   try {
     const cached = await getTemporary(cacheKey);
-    if (cached instanceof Blob) {
-      const buf = await cached.arrayBuffer();
-      if (!validate || validate(buf)) return buf;
-      console.warn(`[demucs] cached ${assetName} failed validation, re-fetching`);
-    }
+    if (cached instanceof Blob) return await cached.arrayBuffer();
   } catch {
     // ignore cache miss
   }
@@ -223,18 +210,16 @@ async function fetchWithCache(
 /** Load WASM and model weights, then pre-allocate the worker I/O buffers. */
 async function initializeWorker(
   w: Worker,
-  wasmJsBuffer: ArrayBuffer,
   wasmBinaryBuffer: ArrayBuffer,
   modelBuffer: ArrayBuffer,
   maxChunkLen: number,
   signal?: AbortSignal,
 ): Promise<void> {
-  const wasmJs = wasmJsBuffer.slice(0);
   const wasmBin = wasmBinaryBuffer.slice(0);
   await workerRequest<WorkerMsg>(
     w,
-    { msg: "LOAD_WASM", wasmJsBuffer: wasmJs, wasmBinaryBuffer: wasmBin },
-    [wasmJs, wasmBin],
+    { msg: "LOAD_WASM", wasmBinaryBuffer: wasmBin },
+    [wasmBin],
     "WASM_READY", signal,
   );
   const model = modelBuffer.slice(0);
@@ -295,7 +280,7 @@ interface ChunkDesc {
  * are saved to IndexedDB so JS memory stays bounded.
  *
  * @param audioBuffer  Input audio (any sample rate — resampled to 44 100 Hz internally).
- * @param fetchAsset   Callback to fetch a named asset. In kiokuflow: `(name) => api.assets.fetch(name)`.
+ * @param fetchAsset   Fetch a named separation model or runtime asset.
  * @param onProgress   Optional progress callback.
  * @param numWorkers   Number of parallel WASM workers per batch (default: DEFAULT_NUM_WORKERS).
  * @returns Record mapping each selected stem to its separated AudioBuffer at 44 100 Hz.
@@ -322,14 +307,7 @@ export async function separateSelected(
   // ── 2. Fetch shared assets ────────────────────────────────────────────────
   onProgress?.({ stage: "downloading_wasm", percent: 0 });
   signal?.throwIfAborted();
-  const wasmJsBuffer = await fetchWithCache(
-    "demucs_wasm_js_v2", "demucs_onnx_simd.js", fetchAsset,
-  );
-  onProgress?.({ stage: "downloading_wasm", percent: 50 });
-  signal?.throwIfAborted();
-  const wasmBinaryRaw = await fetchWithCache(
-    "demucs_wasm_bin_v3", "demucs_onnx_simd.wasm", fetchAsset, isValidWasm,
-  );
+  const wasmBinaryRaw = await loadWasm("demucs_onnx_simd.wasm", fetchAsset);
   signal?.throwIfAborted();
   const wasmBinaryBuffer = patchWasmInitialMemory(wasmBinaryRaw);
   onProgress?.({ stage: "downloading_wasm", percent: 100 });
@@ -370,11 +348,11 @@ export async function separateSelected(
   let doneCount = 0;
   let nextChunk = 0;
 
-  const blobUrl = URL.createObjectURL(new Blob([WORKER_CODE], { type: "application/javascript" }));
+  const blobUrl = URL.createObjectURL(new Blob([DEMUCS_LOADER_JS, "\n", WORKER_CODE], { type: "application/javascript" }));
   try {
     for (let i = 0; i < actualWorkers; i++) created.push(new Worker(blobUrl));
     await Promise.all(created.map(worker =>
-      initializeWorker(worker, wasmJsBuffer, wasmBinaryBuffer, modelBuffer, maxChunkLen, signal)
+      initializeWorker(worker, wasmBinaryBuffer, modelBuffer, maxChunkLen, signal)
     ));
 
     onProgress?.({ stage: "initializing", percent: 100 });

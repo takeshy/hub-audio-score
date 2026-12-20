@@ -11,6 +11,7 @@ vi.mock("../storage/idb", () => ({
   },
   deleteTemporary: (key: string) => Promise.resolve(chunks.delete(key)),
 }));
+vi.mock("./wasmAsset", () => ({ loadWasm: () => asset() }));
 
 // Return one stereo pair per requested index. Vary each chunk so an
 // incorrect read offset or a missing crossfade is visible at the seam.
@@ -41,6 +42,7 @@ beforeEach(() => {
   chunks.clear();
   processed = 0;
   terminate.mockClear();
+  vi.stubGlobal("DEMUCS_LOADER_JS", "");
   vi.stubGlobal("Worker", class { terminate = terminate; });
   vi.stubGlobal("AudioBuffer", BufferMock);
 });

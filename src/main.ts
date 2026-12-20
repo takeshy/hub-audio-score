@@ -1,16 +1,24 @@
 /**
  * Audio Score - Audio to Sheet Music Plugin for kiokuflow
  *
- * Analyzes audio files using FFT-based pitch detection and
+ * Analyzes audio files using ML-based pitch detection and
  * renders detected notes as sheet music on a canvas staff.
  */
 
-import { ScorePanel } from "./ui/ScorePanel";
+import { ScoreWorkspace } from "./ui/Workspace";
+import type { PluginAPI as ScoreAPI } from "./ui/ScorePanel";
 import { SettingsPanel } from "./ui/SettingsPanel";
 import { MainView } from "./ui/MainView";
-import { adaptPluginAPI, audioScoreMainViewLocation } from "./host";
+import { adaptPluginAPI, audioScoreMainViewLocation, supportedFile } from "./host";
+import { t } from "./i18n";
 
-interface PluginAPI {
+interface FileTarget {
+  scope: string;
+  path: string;
+  isDirectory: boolean;
+}
+
+interface PluginAPI extends ScoreAPI {
   registerView(view: {
     id: string;
     name: string;
@@ -22,23 +30,34 @@ interface PluginAPI {
   registerSettingsTab(tab: {
     component: unknown;
   }): void;
-  storage: {
-    get(key: string): Promise<unknown>;
-    set(key: string, value: unknown): Promise<void>;
-  };
-  drive: {
-    createFile(name: string, content: string): Promise<{ id: string; name: string }>;
+  fileTree?: {
+    registerContextMenuItem(action: {
+      id: string;
+      label: string;
+      when(target: FileTarget): boolean;
+      onClick(target: FileTarget): void;
+    }): () => void;
   };
 }
 
 class AudioScorePlugin {
+  private workspace?: ScoreWorkspace;
+  private removeAction?: () => void;
+
   onload(hostAPI: PluginAPI): void {
     const api = adaptPluginAPI(hostAPI);
+    const workspace = this.workspace = new ScoreWorkspace(api);
+    this.removeAction = api.fileTree?.registerContextMenuItem?.({
+      id: "audio-score-open",
+      label: t(api.language).openInScore,
+      when: file => file.scope === "workspace" && !file.isDirectory && supportedFile(file.path),
+      onClick: file => workspace.open({ id: file.path, name: file.path }),
+    });
     api.registerView({
       id: "audio-score",
       name: "Audio Score",
       location: "sidebar",
-      component: ScorePanel,
+      component: workspace.Sidebar,
     });
 
     api.registerView({
@@ -55,7 +74,9 @@ class AudioScorePlugin {
   }
 
   onunload(): void {
-    // cleanup handled by host
+    this.removeAction?.();
+    this.workspace?.dispose();
+    this.workspace = undefined;
   }
 }
 
